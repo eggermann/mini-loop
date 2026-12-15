@@ -17,4 +17,4 @@ cp -R "$SCRIPT_DIR/templates/memory-bank/." "$PROJECT_DIR/templates/memory-bank/
 chmod +x "$PROJECT_DIR"/*.sh
 
 echo "Created Mini-Loop project package: $PROJECT_DIR"
-echo "Runtime helpers, skill, and sibling-MLMS templates included."
+echo "Runtime helpers, skill, and in-repo MLMS templates included."

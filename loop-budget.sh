@@ -13,7 +13,7 @@ EXECUTION_ID=${3:-}
 ACTION=${4:-increment}
 case "$EXECUTION_ID" in ''|*[!A-Za-z0-9._-]*|*..*) echo "loop-budget: unsafe execution ID" >&2; exit 2 ;; esac
 case "$ACTION" in read|increment) ;; *) echo "loop-budget: action must be read or increment" >&2; exit 2 ;; esac
-RESOLVED=$("$SCRIPT_DIR/resolve-project.sh" "$TARGET_DIR") || exit $?
+RESOLVED=$("$SCRIPT_DIR/resolve-project.sh" "$TARGET_DIR" --require-lock "$PPID") || exit $?
 MLMS_ROOT=$(printf '%s\n' "$RESOLVED" | sed -n 's/^mlms_root=//p')
 BUDGET_DIR="$MLMS_ROOT/executions/$EXECUTION_ID"
 BUDGET_FILE="$BUDGET_DIR/activeContext.md"

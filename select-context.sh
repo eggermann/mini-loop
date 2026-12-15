@@ -8,6 +8,9 @@ WORKTREE_ROOT=$(printf '%s\n' "$RESOLVED" | sed -n 's/^worktree_root=//p')
 BRANCH=$(printf '%s\n' "$RESOLVED" | sed -n 's/^branch=//p')
 MLMS_ROOT=$(printf '%s\n' "$RESOLVED" | sed -n 's/^mlms_root=//p')
 SUBGOAL_ROOT="$MLMS_ROOT/subgoals"
+if [ "$MLMS_ROOT" = "$APPLICATION_ROOT/.mlms" ]; then
+  SUBGOAL_ROOT="$APPLICATION_ROOT/.mlms.sup"
+fi
 
 field() {
   field_name=$1
@@ -125,7 +128,7 @@ fi
 if [ -n "$selected" ]; then
   context_root=${selected%/subgoal.md}
   subgoal_id=${context_root##*/}
-  relative_context=${context_root#"$MLMS_ROOT/subgoals/"}
+  relative_context=${context_root#"$SUBGOAL_ROOT/"}
   execution_id=${relative_context%%/*}
 else
   context_root=$MLMS_ROOT

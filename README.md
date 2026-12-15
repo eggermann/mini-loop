@@ -2,18 +2,14 @@
 
 Mini-Loop is a Codex skill and shell toolkit for GOAL-driven planning, implementation, review, retrospective, and durable project memory.
 
-Project intent lives in an independent Git repository. By default, `workspace/my-app` uses `workspace/.mlms-my-app`. Linked worktrees share the same MLMS root.
+## Where memory lives
 
-### Choose a shared MLMS path
+The primary application checkout owns two directories. Every linked worktree resolves to the same physical paths.
 
-Set one absolute path outside the application worktrees in the application's local Git config:
+- `.mlms/` contains the versioned project brief, memory bank and accepted `decisions/*.md`. Active runs, tickets, archives, counters and the update lock stay local under this directory.
+- `.mlms.sup/<run>/<subgoal>/` holds a temporary `subgoal.md` and proposed `decisions/*.md`. Each subgoal has its own folder, including those handled directly by the coordinator.
 
-```sh
-git config --local mlms.root "$HOME/project-memory/my-app"
-sh init-project-memory.sh .
-```
-
-Linked worktrees read the same setting. Separate clones on the same host can explicitly set the same path. They then share the MLMS repo and its write lock. Set or change the path between runs. If MLMS already exists and you want to move it, move or clone the **whole memory repository**, including its Git history, before pointing the application at the new location. Setting the path does not move existing data. Use `git config --local --unset-all mlms.root` to return to the default. The setting is local to each clone and is not pushed.
+Only the coordinator sets `MLMS_ROLE=coordinator` and runs updates against the primary checkout. Workers use read-only commands and return checkpoints and proposals to the coordinator. Keep worker environments free of the coordinator setting. The lock serializes cooperating helpers within a clone. It cannot prevent direct filesystem edits, coordinate independent clones or detect contradictory decisions under different names. Review those during integration.
 
 ## Create Project Package
 
@@ -53,19 +49,17 @@ sh install-from-github.sh https://raw.githubusercontent.com/<owner>/<repo>/<bran
 
 ## Initialize Project Memory
 
-From an application checkout:
+Run once per clone from the primary application checkout, including after cloning existing memory.
 
 ```sh
-/path/to/mini-loop/init-project-memory.sh .
+MLMS_ROLE=coordinator /path/to/mini-loop/init-project-memory.sh .
 ```
 
-This resolves the canonical app repository and initializes its configured or default MLMS Git repository. If embedded `.mlms/` already contains memory, use the safe migration helper:
+Initialization adds local runtime exclusions to Git's common `info/exclude` and preserves existing templates. Review and commit durable files with the application, using explicit paths. Keep the primary checkout on its coordinator branch while a run is active. Branch switches can change tracked memory. Avoid `git clean -x` during runs.
 
-```sh
-/path/to/mini-loop/migrate-project-memory.sh .
-```
+### Existing external memory
 
-Migration preserves original files, refuses conflicting destination content, and never deletes legacy `.mlms/`.
+An explicit absolute `git config --local mlms.root /path/to/memory` retains the independent repository and its legacy subgoal layout. An existing sibling `.mlms-<app>` without initialized in-repo memory stops automatic initialization to prevent a silent split. To switch between runs, back up the old repository, copy reviewed durable files including `projectBrief.md` into `.mlms/`, unset any external `mlms.root` and initialize. Leave Git metadata, runtime files, old subgoals and history in the backup. The legacy `migrate-project-memory.sh` helper exports to a configured external root only.
 
 ## Start a Mini-Loop
 
@@ -89,11 +83,13 @@ With `Mode: auto`, independent subgoals run in parallel when delegation and isol
 
 A pause blocks new work and asks active workers to checkpoint. If a checkpoint is missing, verify the runtime has stopped the worker before recording an interruption. See the [orchestration workflow](skills/mini-loop-memory-scrum/references/orchestration.md).
 
+For example, the coordinator can open an assigned context with `subgoal api ../api-worktree "Verify API"`. After independent verification, summarize handoffs in the memory bank, mark each child completed and consolidate the proposals. The coordinator combines complementary decisions, keeps independent ones separate and asks for a decision on conflicts outside its authority. Each original proposal must be covered once in `.mlms.sup/<run>/consolidated/`. Use `status --full` and `complete --success` with both the reviewed cursor and the subgoal digest. Identical ADRs are reused. Conflicting content stops closure before publication. Successful publication removes only reviewed temporary files and empty directories. See [the command sequence and recovery steps](skills/mini-loop-memory-scrum/references/orchestration.md#subgoal-contexts-and-decisions).
+
 At closure, read `result`, `verification`, and `remaining` together. A `complete` run has settled worker assignments. Goal success depends on the coordinator's review of the integrated result against the parent criteria.
 
 The workflow supports explicit branch/worktree subgoal assignments. Agents load shared project vision and accepted decisions plus only their assigned subgoal context. `select-context.sh` selects work; `reconcile-subgoal.sh` records merge evidence under lock. Git ancestry can prove a normal merge; branch deletion is not proof and uncertain squash state remains `unknown`. Reconciliation preserves acceptance criteria and leaves completion decisions to the Mini-Loop review.
 
-Application and MLMS commits are separate and require permission under the configured policy. No automatic push or merge occurs. A Git merge alone never completes a parent GOAL.
+Use scoped commits for application and memory changes according to their respective permissions. No automatic push or merge occurs. A Git merge alone never completes a parent GOAL.
 
 ## Run checks
 

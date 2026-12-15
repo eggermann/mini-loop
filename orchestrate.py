@@ -2,6 +2,7 @@
 """Keep a Mini-Loop run and its worker checkpoints in the shared memory repo."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -41,19 +42,167 @@ def nonempty(value):
     return value
 
 
-def memory_path(checkout, run_id):
+def resolve(checkout):
     identity = subprocess.check_output(
         [str(SCRIPTS / "resolve-project.sh"), checkout], text=True
     )
-    root = Path(dict(line.split("=", 1) for line in identity.splitlines())["mlms_root"])
+    return dict(line.split("=", 1) for line in identity.splitlines())
+
+
+def memory_path(identity, run_id):
+    root = Path(identity["mlms_root"])
+    app = Path(identity["application_root"])
+    embedded = root == app / ".mlms"
     git_root = subprocess.check_output(
         ["git", "-C", str(root), "rev-parse", "--show-toplevel"], text=True
     ).rstrip("\n")
-    require(root.resolve() == Path(git_root).resolve() and not root.is_symlink(),
-            "initialize the independent MLMS repository first")
+    require((app if embedded else root) == Path(git_root).resolve()
+            and not root.is_symlink() and (root / "projectBrief.md").is_file(),
+            "initialize project memory first")
     state_path = root / "orchestration" / run_id / "run.json"
     require(state_path.resolve() == state_path, "orchestration state must not be a symlink")
     return state_path
+
+
+def safe(path):
+    require(not path.is_symlink() and path.resolve() == path, f"unsafe memory path: {path}")
+    return path
+
+
+def open_subgoal(app, scratch, state, args):
+    require(state["phase"] == "running", "cannot open a subgoal in a paused or completed run")
+    require(args.id.lower() not in {"decisions", "consolidated"}, "reserved subgoal name")
+    contexts = state.setdefault("subgoals", {})
+    require(args.id.casefold() not in {key.casefold() for key in contexts}, "duplicate subgoal ID")
+    assignment = resolve(args.worktree)
+    require(assignment["application_root"] == str(app), "worktree belongs to another repository")
+    folder = Path(args.id)
+    parent = state["goal"]
+    if args.parent:
+        require(args.parent in contexts, "unknown parent subgoal")
+        folder = Path(contexts[args.parent]["folder"]) / "subgoals" / args.id
+        require(len(folder.parts) <= 5, "subgoal nesting limit reached")
+        parent = contexts[args.parent]["goal"]
+    target = safe(scratch / folder)
+    record_path = safe(target / "subgoal.md")
+    selected = subprocess.check_output([str(SCRIPTS / "select-context.sh"), args.worktree], text=True)
+    current = dict(line.split("=", 1) for line in selected.splitlines())
+    if current["subgoal_id"]:
+        active = Path(current["context_root"])
+        require(active == target or (args.parent and active == target.parent.parent),
+                "worktree already assigned to an active subgoal")
+    record = (f"# Subgoal {args.id}\n## Status\nactive\n## Git Assignment\n"
+              f"- Application repository: {app}\n- Branch: {assignment['branch']}\n"
+              f"- Worktree: {assignment['worktree_root']}\n- Relevant commits: none\n"
+              f"## Parent Goal\n{parent}\n## Goal\n{args.goal}\n"
+              "## Acceptance Criteria\n\n## Handoff to Parent\n")
+    safe(scratch / "consolidated").mkdir(parents=True, exist_ok=True)
+    # A crash can leave the generated record on disk before the run cursor advances.
+    if record_path.exists():
+        require(record_path.read_bytes() == record.encode(), "existing subgoal context differs")
+    elif target.exists():
+        require(all(p.name == "decisions" for p in target.iterdir()), "unexpected subgoal files")
+    safe(target / "decisions").mkdir(parents=True, exist_ok=True)
+    if not record_path.exists():
+        write_atomic(record_path, record)
+    contexts[args.id] = {"folder": str(folder), "goal": args.goal}
+    return {"context_root": str(target), "subgoal_id": args.id}
+
+
+def snapshot(scratch, state):
+    files = {}
+    folders = [scratch / "consolidated"]
+    for context in state["subgoals"].values():
+        folder = safe(scratch / context["folder"])
+        require(scratch in folder.parents, "invalid subgoal path")
+        record = safe(folder / "subgoal.md")
+        files[str(record.relative_to(scratch))] = record.read_bytes().decode()
+        folders.append(folder / "decisions")
+    for directory in folders:
+        for proposal in safe(directory).iterdir():
+            require(proposal.name != "subgoal.md" and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}\.md", proposal.name)
+                    and safe(proposal).is_file(), f"unexpected ADR file: {proposal}")
+            files[str(proposal.relative_to(scratch))] = proposal.read_bytes().decode()
+    return files
+
+
+def digest(files):
+    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+
+
+def check_publication(app, files):
+    decisions = safe(app / ".mlms" / "decisions")
+    require(not decisions.exists() or decisions.is_dir(), "invalid decisions directory")
+    require(not (decisions / ".git").exists() and not (decisions / ".git").is_symlink(),
+            "decisions must belong to the application repository")
+    proposals, covered, approved = set(), set(), {}
+    for name, content in files.items():
+        relative = Path(name)
+        require(not relative.is_absolute() and ".." not in relative.parts, "invalid archived path")
+        if relative.name == "subgoal.md":
+            require(content.splitlines()[1:3] == ["## Status", "completed"],
+                    f"unfinished subgoal: {name}")
+        elif relative.parent.name == "decisions":
+            require(content.strip(), f"empty proposal: {name}")
+            proposals.add(f"{relative.parent.parent.name}/{relative.name}")
+        else:
+            header, _, body = content.partition("\n")
+            require(relative.parent == Path("consolidated") and header.startswith("Sources: ")
+                    and body.strip(), f"invalid consolidated ADR: {name}")
+            for item in header[len("Sources: "):].split(","):
+                source = item.strip()
+                require(source not in covered, f"proposal assigned twice: {source}")
+                covered.add(source)
+            target = safe(decisions / relative.name)
+            if target.exists():
+                require(target.is_file() and target.read_bytes() == body.encode(),
+                        f"conflict with existing ADR: {target}")
+            else:
+                tracked = subprocess.check_output(
+                    ["git", "-C", app, "ls-files", "--", target.relative_to(app)])
+                require(not tracked, f"tracked ADR missing from working tree: {target}")
+            ignored = subprocess.run(
+                ["git", "-C", app, "check-ignore", "-q", "--", target.relative_to(app)])
+            require(ignored.returncode == 1, f"ADR must be trackable in Git: {target}")
+            approved[target] = body
+    require(covered == proposals, f"unresolved or unknown ADR sources: {sorted(covered ^ proposals)}")
+    return approved
+
+
+def publish(app, scratch, files):
+    # The canonical record already references the full reviewed snapshot. Replaying
+    # after any interruption must neither replace a decision nor delete a new draft.
+    approved = check_publication(app, files)
+    cleanup = []
+    directories = {safe(scratch / "consolidated")}
+    for name, content in files.items():
+        source = safe(scratch / name)
+        if source.exists():
+            require(source.is_file() and source.read_bytes() == content.encode(),
+                    f"changed after review: {source}")
+            cleanup.append(source)
+        directories.update(parent for parent in source.parents if app in parent.parents)
+        if source.name == "subgoal.md" and source.parent.name != "decisions":
+            directories.add(safe(source.parent / "decisions"))
+    for target, content in approved.items():
+        if target.exists():
+            require(target.read_bytes() == content.encode(), f"conflicting ADR: {target}")
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=app / ".mlms" / "orchestration") as temp:
+            temp.write(content.encode())
+            temp.flush()
+            os.fsync(temp.fileno())
+            os.link(temp.name, target)  # Atomic create, never replace.
+    for target, content in approved.items():
+        require(safe(target).read_bytes() == content.encode(), f"ADR verification failed: {target}")
+    for source in cleanup:
+        require(safe(source).read_bytes() == files[str(source.relative_to(scratch))].encode(),
+                f"changed during publication: {source}")
+        source.unlink()
+    for directory in sorted(directories, key=lambda item: len(item.parts), reverse=True):
+        if directory.is_dir() and not any(directory.iterdir()):
+            directory.rmdir()
 
 
 def save(path, state):
@@ -115,7 +264,8 @@ def archive_terminal_work(path, state):
         lines.append("- None recorded.")
     write_atomic(archive / "summary.md", "\n".join(lines) + "\n")
     # Keep the run ID, cursor and participant count available without loading its archive.
-    keep = ("run", "goal", "phase", "epoch", "revision", "result", "verification", "remaining")
+    keep = ("run", "goal", "phase", "epoch", "revision", "result", "verification", "remaining",
+            "branch", "success", "publication_pending", "review")
     return {**{key: state[key] for key in keep if key in state}, "archived": True,
             "chats_counted": 1 + len(state["workers"])}
 
@@ -145,7 +295,7 @@ def status_view(path, state, args):
             workers = read_state(path.parent / "archive" / "run.json")["workers"]
     result = {**counts, "run": state["run"], "phase": state["phase"],
               "epoch": state["epoch"], "cursor": revision, "workers": {}}
-    for field in ("question", "result", "verification", "remaining"):
+    for field in ("question", "result", "verification", "remaining", "success", "publication_pending"):
         if field in state:
             result[field] = state[field]
     if state["phase"] == "complete":
@@ -297,6 +447,13 @@ def parse(argv):
     complete.add_argument("--cursor", type=int, required=True, help="cursor of the reviewed run snapshot")
     complete.add_argument("--evidence", type=nonempty, required=True, help="coordinator's evidence for the outcome")
     complete.add_argument("--remaining", type=nonempty)
+    complete.add_argument("--success", action="store_true", help="publish reviewed ADRs after verified success")
+    complete.add_argument("--review", help="subgoal snapshot digest from status --full")
+    child = commands.add_parser("subgoal", help="open a temporary subgoal context")
+    child.add_argument("id", type=identifier)
+    child.add_argument("worktree")
+    child.add_argument("goal", type=nonempty)
+    child.add_argument("--parent", type=identifier)
     for name in ("reserve", "bind", "begin", "guard", "report", "interrupt",
                  "accept", "rework", "cancel"):
         commands.add_parser(name).add_argument("worker", type=identifier)
@@ -330,8 +487,9 @@ def run_with_lock(args, argv):
         time.sleep(delay)
 
 
-def require_lock_owner(root):
-    owner = root.with_name(root.name + ".update-lock") / "owner"
+def require_lock_owner(root, embedded):
+    lock = root / ".update-lock" if embedded else root.with_name(root.name + ".update-lock")
+    owner = lock / "owner"
     require(os.environ.get("MLMS_LOCKED_ROOT") == str(root) and owner.is_file(),
             "internal update requires the MLMS lock")
     # The lock wrapper runs this process directly while holding its directory lock.
@@ -344,26 +502,58 @@ def main(argv):
     under_lock = bool(argv and argv[0] == "--locked")
     args = parse(argv[1:] if under_lock else argv)
     read_only = args.command in {"status", "guard"}
-    path = memory_path(args.checkout, args.run)
+    identity = resolve(args.checkout)
+    path = memory_path(identity, args.run)
+    app = Path(identity["application_root"])
+    embedded = path.parents[2] == app / ".mlms"
+    scratch = app / ".mlms.sup" / args.run
     if under_lock:
-        require_lock_owner(path.parents[2])
+        require_lock_owner(path.parents[2], embedded)
     if not under_lock and not read_only:
         return run_with_lock(args, argv)
 
     if args.command == "init":
+        if embedded:
+            require(identity["branch"] != "DETACHED", "use a named coordinator branch")
         require(not path.exists(), "run already exists; resume it via status")
         state = {"run": args.run, "goal": args.goal, "phase": "running", "epoch": 1, "revision": 0,
                  "workers": {}, "decisions": []}
+        if embedded:
+            require(not scratch.exists() and not scratch.is_symlink(), "existing subgoal context")
+            state["branch"] = identity["branch"]
         result = {"run": args.run, "phase": "running", "epoch": 1, "cursor": 0}
     else:
         require(path.is_file(), "run does not exist")
         state = read_state(path)
+        require(state["run"] == args.run, "run ID differs in case")
+        if not read_only and "branch" in state:
+            require(embedded and identity["branch"] == state["branch"],
+                    "return to the original coordinator branch before updating this run")
         if args.command == "status":
             result = status_view(path, state, args)
+            if args.full and state.get("subgoals") and not state.get("archived"):
+                result["reviewed_files"] = snapshot(scratch, state)
+                result["review"] = digest(result["reviewed_files"])
+            if args.full and state.get("archived") and "publication_pending" in state:
+                result["publication_pending"] = state["publication_pending"]
         elif args.command == "clean":
             result = {"phase": state["phase"]}
         else:
-            result = transition(state, args)
+            if args.command == "subgoal":
+                require(embedded, "temporary contexts require in-repo memory")
+                result = open_subgoal(app, scratch, state, args)
+            else:
+                result = transition(state, args)
+            if args.command == "complete" and args.success:
+                require(not args.remaining and all(w["status"] == "accepted"
+                                                   for w in state["workers"].values()),
+                        "success requires accepted work and no remaining items")
+                state["success"] = True
+                if state.get("subgoals"):
+                    files = snapshot(scratch, state)
+                    require(args.review == digest(files), "review the current subgoals with status --full")
+                    check_publication(app, files)
+                    state.update(publication_pending=True, reviewed_files=files, review=args.review)
             if not read_only:
                 state["revision"] = state.get("revision", 0) + 1
                 if hasattr(args, "worker"):
@@ -375,6 +565,16 @@ def main(argv):
     if not read_only:
         state = archive_terminal_work(path, state)
         save(path, state)
+        if state.get("publication_pending"):
+            archive = read_state(path.parent / "archive" / "run.json")
+            require(embedded and state.get("success") and state["phase"] == "complete"
+                    and archive["run"] == state["run"] and archive["revision"] == state["revision"]
+                    and digest(archive["reviewed_files"]) == state["review"],
+                    "invalid publication state")
+            publish(app, scratch, archive["reviewed_files"])
+            state["publication_pending"] = False
+            save(path, state)
+            result["publication_pending"] = False
     print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
     return 0
 

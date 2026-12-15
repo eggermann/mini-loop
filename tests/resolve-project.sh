@@ -1,5 +1,6 @@
 #!/usr/bin/env sh
 set -eu
+export MLMS_ROLE=coordinator
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 TMP_ROOT=$(mktemp -d)
@@ -15,6 +16,7 @@ APP_ROOT="$TMP_ROOT/workspace with spaces/my-app"
 FEATURE_ROOT="$TMP_ROOT/workspace/api-checkout-with-another-name"
 mkdir -p "$APP_ROOT"
 git -C "$APP_ROOT" init -q
+git -C "$APP_ROOT" config --local mlms.root "$TMP_ROOT/workspace with spaces/.mlms-my-app"
 git -C "$APP_ROOT" config user.name "Mini Loop Test"
 git -C "$APP_ROOT" config user.email "mini-loop@example.invalid"
 printf 'source\n' > "$APP_ROOT/source.txt"
@@ -119,6 +121,7 @@ if git -C "$APP_ROOT" ls-files | grep -q 'projectBrief.md'; then fail "MLMS file
 CONFLICT_APP="$TMP_ROOT/workspace with spaces/conflict-app"
 mkdir -p "$CONFLICT_APP/.mlms" "$TMP_ROOT/workspace with spaces/.mlms-conflict-app"
 git -C "$CONFLICT_APP" init -q
+git -C "$CONFLICT_APP" config --local mlms.root "$TMP_ROOT/workspace with spaces/.mlms-conflict-app"
 git -C "$CONFLICT_APP" config user.name "Mini Loop Test"
 git -C "$CONFLICT_APP" config user.email "mini-loop@example.invalid"
 printf 'legacy value\n' > "$CONFLICT_APP/.mlms/projectBrief.md"
@@ -234,6 +237,7 @@ fi
 RECON_APP="$TMP_ROOT/workspace with spaces/reconcile-app"
 mkdir -p "$RECON_APP"
 git -C "$RECON_APP" init -q
+git -C "$RECON_APP" config --local mlms.root "$TMP_ROOT/workspace with spaces/.mlms-reconcile-app"
 git -C "$RECON_APP" branch -M main
 git -C "$RECON_APP" config user.name "Mini Loop Test"
 git -C "$RECON_APP" config user.email "mini-loop@example.invalid"
@@ -359,7 +363,7 @@ GENERATED_APP="$TMP_ROOT/workspace with spaces/generated-app"
 mkdir -p "$GENERATED_APP"
 git -C "$GENERATED_APP" init -q
 "$GENERATED/init-project-memory.sh" "$GENERATED_APP" >/dev/null
-[ -d "$TMP_ROOT/workspace with spaces/.mlms-generated-app/.git" ] || fail "generated initializer did not create sibling MLMS"
+[ -f "$GENERATED_APP/.mlms/projectBrief.md" ] || fail "generated initializer did not create embedded MLMS"
 
 LOCAL_CODEX_HOME="$TMP_ROOT/codex local"
 CODEX_HOME="$LOCAL_CODEX_HOME" "$SCRIPT_DIR/install-skill.sh" >/dev/null
@@ -370,17 +374,17 @@ LOCAL_APP="$TMP_ROOT/workspace with spaces/local-installed-app"
 mkdir -p "$LOCAL_APP"
 git -C "$LOCAL_APP" init -q
 "$LOCAL_CODEX_HOME/skills/mini-loop-memory-scrum/bin/init-project-memory.sh" "$LOCAL_APP" >/dev/null
-LOCAL_MLMS="$TMP_ROOT/workspace with spaces/.mlms-local-installed-app"
-[ -d "$LOCAL_MLMS/.git" ] || fail "local installed initializer cannot find installed templates"
+LOCAL_MLMS="$LOCAL_APP/.mlms"
+[ -f "$LOCAL_MLMS/projectBrief.md" ] || fail "local installed initializer cannot find installed templates"
 LOCAL_SELECTOR="$LOCAL_CODEX_HOME/skills/mini-loop-memory-scrum/bin/select-context.sh"
-[ ! -e "$LOCAL_MLMS/subgoals" ] || fail "expected a project without a subgoals directory"
+[ ! -e "$LOCAL_APP/.mlms.sup" ] || fail "expected a project without a subgoals directory"
 project_context=$("$LOCAL_SELECTOR" "$LOCAL_APP")
 [ "$(printf '%s\n' "$project_context" | sed -n 's/^context_root=//p')" = "$LOCAL_MLMS" ] ||
   fail "selector did not use the project root without subgoals: $project_context"
 printf '%s\n' "$project_context" | grep -qx 'subgoal_id=' ||
   fail "selector returned a subgoal for a fresh project"
-[ ! -e "$LOCAL_MLMS/subgoals" ] || fail "context selection created a subgoals directory"
-mkdir "$LOCAL_MLMS/subgoals"
+[ ! -e "$LOCAL_APP/.mlms.sup" ] || fail "context selection created a subgoals directory"
+mkdir "$LOCAL_APP/.mlms.sup"
 [ "$("$LOCAL_SELECTOR" "$LOCAL_APP")" = "$project_context" ] ||
   fail "empty subgoals directory changed the project context"
 
@@ -393,6 +397,6 @@ RAW_APP="$TMP_ROOT/workspace with spaces/raw-installed-app"
 mkdir -p "$RAW_APP"
 git -C "$RAW_APP" init -q
 "$RAW_CODEX_HOME/skills/mini-loop-memory-scrum/bin/init-project-memory.sh" "$RAW_APP" >/dev/null
-[ -d "$TMP_ROOT/workspace with spaces/.mlms-raw-installed-app/.git" ] || fail "raw installed initializer cannot find installed templates"
+[ -f "$RAW_APP/.mlms/projectBrief.md" ] || fail "raw installed initializer cannot find installed templates"
 
 echo "PASS: normal, renamed linked worktree, detached HEAD, and fail-closed checks"

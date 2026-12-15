@@ -15,9 +15,13 @@ TARGET_DIR=${2:-.}
 SUBGOAL_ID=${3:-}
 TARGET_BRANCH=${4:-}
 case "$SUBGOAL_ID" in ''|*[!A-Za-z0-9._-]*|*..*) echo "reconcile-subgoal: unsafe subgoal ID" >&2; exit 2 ;; esac
-RESOLVED=$("$SCRIPT_DIR/resolve-project.sh" "$TARGET_DIR") || exit $?
+RESOLVED=$("$SCRIPT_DIR/resolve-project.sh" "$TARGET_DIR" --require-lock "$PPID") || exit $?
 APPLICATION_ROOT=$(printf '%s\n' "$RESOLVED" | sed -n 's/^application_root=//p')
 MLMS_ROOT=$(printf '%s\n' "$RESOLVED" | sed -n 's/^mlms_root=//p')
+SUBGOAL_ROOT="$MLMS_ROOT/subgoals"
+if [ "$MLMS_ROOT" = "$APPLICATION_ROOT/.mlms" ]; then
+  SUBGOAL_ROOT="$APPLICATION_ROOT/.mlms.sup"
+fi
 TARGET_COMMIT=$(git -C "$APPLICATION_ROOT" rev-parse --verify "$TARGET_BRANCH^{commit}" 2>/dev/null) || {
   echo "reconcile-subgoal: target branch/ref does not resolve locally: $TARGET_BRANCH" >&2
   exit 1
@@ -26,8 +30,8 @@ TARGET_COMMIT=$(git -C "$APPLICATION_ROOT" rev-parse --verify "$TARGET_BRANCH^{c
 SUBGOAL_FILE=
 FILE_LIST=$(mktemp "${TMPDIR:-/tmp}/mlms-subgoals.XXXXXX")
 trap 'rm -f "$FILE_LIST"' EXIT INT TERM
-if [ -d "$MLMS_ROOT/subgoals" ]; then
-  find "$MLMS_ROOT/subgoals" -type f -name subgoal.md -print | sort > "$FILE_LIST"
+if [ -d "$SUBGOAL_ROOT" ]; then
+  find "$SUBGOAL_ROOT" -type f -name subgoal.md -print | sort > "$FILE_LIST"
 fi
 while IFS= read -r candidate; do
   candidate_context=${candidate%/subgoal.md}

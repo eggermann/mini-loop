@@ -11,8 +11,28 @@ shift 2
 RESOLVED=$("$SCRIPT_DIR/resolve-project.sh" "$TARGET_DIR") || exit $?
 MLMS_ROOT=$(printf '%s\n' "$RESOLVED" | sed -n 's/^mlms_root=//p')
 [ -n "$MLMS_ROOT" ] || { echo "mlms-lock: resolver returned no MLMS root" >&2; exit 1; }
+APP=$(printf '%s\n' "$RESOLVED" | sed -n 's/^application_root=//p')
+WORKTREE=$(printf '%s\n' "$RESOLVED" | sed -n 's/^worktree_root=//p')
+if [ "${MLMS_ROLE:-}" != coordinator ] ||
+   { [ "$MLMS_ROOT" = "$APP/.mlms" ] && [ "$WORKTREE" != "$APP" ]; }; then
+    echo "mlms-lock: shared updates require MLMS_ROLE=coordinator and the primary checkout" >&2
+    exit 1
+fi
+LOCK_DIR="$MLMS_ROOT.update-lock"
+if [ "$MLMS_ROOT" = "$APP/.mlms" ]; then
+  LOCK_DIR="$MLMS_ROOT/.update-lock"
+  tracked=$(git -C "$APP" ls-files -- .mlms/orchestration .mlms/executions .mlms.sup .mlms/.update-lock)
+  [ -z "$tracked" ] || { echo "mlms-lock: runtime files must be untracked" >&2; exit 1; }
+  if [ "$1" != "$SCRIPT_DIR/init-project-memory.sh" ]; then
+    for path in .mlms.sup .mlms/orchestration .mlms/executions .mlms/.update-lock; do
+      git -C "$APP" check-ignore -q -- "$path/probe" || {
+        echo "mlms-lock: run init-project-memory.sh in this clone first" >&2
+        exit 1
+      }
+    done
+  fi
+fi
 mkdir -p "$MLMS_ROOT"
-LOCK_DIR="${MLMS_ROOT}.update-lock"
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
   echo "mlms-lock: update lock already exists at $LOCK_DIR" >&2
   if [ -f "$LOCK_DIR/owner" ]; then

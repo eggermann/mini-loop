@@ -30,7 +30,7 @@ If `Mode:` is omitted, use `auto`.
 
 ### When to coordinate subgoals
 
-If the current goal can be handled directly, the coordinator keeps the work. A backlog item or an old `subgoals/` directory is insufficient to start orchestration. When the current goal has a narrower, independently verifiable subgoal to start or resume, the coordinator manages it. Read [Orchestration](references/orchestration.md) when coordinating or resuming such work. Continue an existing run by its recorded ID.
+If the current goal can be handled directly, the coordinator keeps the work. A backlog item or an old `.mlms.sup/` directory is insufficient to start orchestration. When the current goal has a narrower, independently verifiable subgoal to start or resume, the coordinator manages it. Read [Orchestration](references/orchestration.md) when coordinating or resuming such work. Continue an existing run by its recorded ID.
 
 Prefer parallel execution for independent, ready subgoals when delegation is authorized and their branch/worktree assignments are distinct. The execution environment determines how each worker starts. Start ready workers up to the available slots before waiting. Run dependent work in order. Creating or messaging separate Codex chats requires the user's authorization. When delegation or safe isolation is unavailable, the coordinator handles the subgoals in sequence. A worker follows its assignment through its checkpoint and hands control back.
 
@@ -62,7 +62,7 @@ If user already provided a clear goal, do not ask again.
 
 At start of project, inspect repository.
 
-If the resolved MLMS repository is missing and no embedded legacy memory exists, initialize these at `<mlms-root>`:
+The coordinator initializes these files at `<mlms-root>` and preserves existing content.
 
 - `projectBrief.md`
 - `AGENTS.md`
@@ -84,15 +84,15 @@ Before reading project memory or implementation work:
 
 1. Run installed `bin/resolve-project.sh` against current checkout.
 2. Record `application_root`, current `branch` (or `DETACHED`), `worktree_root`, `git_common_dir`, and `mlms_root`.
-3. Verify `mlms_root` is independent Git root. If identity is ambiguous, primary worktree missing, or Git roots disagree, stop without creating state.
-4. If the resolved MLMS repository is absent, inspect `<application_root>/.mlms`. If it contains memory, run `bin/migrate-project-memory.sh <worktree_root>`; otherwise run `bin/init-project-memory.sh <worktree_root>`.
+3. The default root is `<application_root>/.mlms` in the primary worktree. Stop on ambiguous identity, nested Git metadata or unresolved legacy memory. Only the coordinator writes shared files. Workers use read-only access and send reports and ADR proposals through their execution channel.
+4. The coordinator runs `MLMS_ROLE=coordinator bin/init-project-memory.sh <application_root>` once per clone, even when memory is already tracked. This installs local Git exclusions. Set this role only on coordinator commands. Keep the primary checkout on its original branch throughout the run.
 5. Run `bin/select-context.sh <worktree_root>` to get `context_root`, `subgoal_id`, and stable `execution_id`. Never select by folder basename alone.
 6. Load shared project vision and accepted decisions, then parent GOAL, assigned subgoal, and relevant handoffs and dependencies.
 7. In `auto` and its alias, use the progress and stop rules below. Existing `Used` and `Maximum` entries are legacy bookkeeping. The autonomous workflow does not call `bin/loop-budget.sh` by default.
 
-Application Git owns implementation history. MLMS Git owns project intent and Scrum state. They are separate repositories; never stage files across them. Use `bin/mlms-lock.sh <worktree-root> -- <update-command>` around MLMS mutations. Reconciliation uses `bin/reconcile-subgoal.sh <worktree-root> <subgoal-id> <target-branch>`. After meaningful MLMS changes, commit only with permission and explicit paths using `bin/mlms-commit.sh <worktree-root> <message> <mlms-relative-path>...`; it creates no commit for unchanged content.
+Version the brief, memory bank and accepted `decisions/*.md` in application Git. Keep scratch, locks, tickets, runs, counters and archives local. Use `bin/mlms-lock.sh <application_root> -- <update-command>` for coordinator edits. Built-in mutation commands already take the lock. Commit permitted durable paths with `bin/mlms-commit.sh <application_root> <message> <mlms-relative-path>...`.
 
-The **MLMS root** is the absolute path returned by the resolver. An explicit `mlms.root` in the application's local Git configuration takes precedence over the default sibling `.mlms-<canonical-repository-folder-name>`. Linked worktrees share that configuration. Separate clones can opt in to the same physical location. Keep the path stable while a run is active and preserve the existing memory repository before switching locations. The **context root** is that MLMS root for project-level work or its assigned `subgoals/<NNN-slug>` for a child.
+An explicit local `mlms.root` retains external memory and the existing `subgoals/` layout. Finish those runs there. Never move active state or change roots mid-run.
 
 ## Nested Mini-Loops and Subgoals
 
@@ -110,86 +110,23 @@ The parent GOAL remains the authority for scope and completion.
 
 Sibling subgoals may run in parallel only when each is intentionally assigned to an independent application branch/worktree. Record assignment in each existing `subgoal.md`; keep parent GOAL and accepted global decisions shared. An execution must select the unique active subgoal matching its current branch/worktree. If assignment is ambiguous or multiple subgoals match, stop and report conflict. Unassigned active subgoals do not become the default for every worktree.
 
-Keep nested depth capped at 3. A child may create deeper children only within its own assigned work context. Preserve sibling creation order and linear activation for unassigned work.
+Keep nested depth capped at 3. Only the coordinator opens child contexts. Resume the active child first and start ready siblings in creation order when working sequentially.
 
-### Subgoal Layout
+### Subgoal layout and handoff
 
-Create child context under the active MLMS context root:
+Follow [the orchestration commands](references/orchestration.md#subgoal-contexts-and-decisions) for both delegated and coordinator-handled subgoals. Each context lives in `.mlms.sup/<run>/<id>/`. Nested children live in `<parent>/subgoals/<id>/`. Load the shared brief, accepted ADRs, parent goal, prerequisites and prior handoffs. Record criteria, why the work is needed, Git assignment and relevant commits in the generated `subgoal.md`.
 
-```text
-<mlms-root>/
-  subgoals/
-    001-<short-slug>/
-      subgoal.md
-      projectBrief.md
-      AGENTS.md
-      memory-bank/
-```
+Workers return claims and evidence. The coordinator verifies results, records blockers, and writes the handoff, evidence and next action in `subgoal.md` and the parent memory bank. Mark `## Status` as `completed` only after satisfying the child criteria. Keep blocked work open. A child cannot complete its parent.
 
-For deeper nesting, use active child context as current root, so children live in `.../subgoals/<id>/subgoals/`. Number siblings in creation order with zero-padded numbers. For sequential work, resume an active child first or start the lowest pending child whose prerequisites are met.
+### Parent completion cleanup
 
-`subgoal.md` must contain:
-
-```md
-# Subgoal
-## Parent Goal
-<verbatim parent GOAL>
-## Goal
-<small, independently verifiable subgoal>
-## Why Now
-<how completion unblocks parent>
-## Status
-pending | active | completed | skipped | cancelled | superseded
-## Git Assignment
-- Application repository: ...
-- Branch: ...
-- Worktree: ...
-- Base / target branch: ...
-- Relevant commits: ...
-- Merge status: not merged | merged | unknown
-## Acceptance Criteria
-- ...
-## Handoff to Parent
-<result, verification, and next parent action>
-```
-
-Initialize the child `projectBrief.md`, `AGENTS.md`, and `memory-bank/*` using
-the normal templates, but set its Current Goal to the subgoal and record the
-parent GOAL and child path in its active context. Read parent project brief,
-parent active context, and preceding sibling handoffs before starting it.
-
-### Execution and Handoff
-
-For delegated workers, use the work assignment and checkpoint rules in the orchestration reference. For subgoals handled in sequence by the coordinator, use the regular review cycle. A child may finish only when its acceptance criteria and relevant checks are satisfied. Then:
-
-1. Mark `subgoal.md` as `completed`.
-2. Record its result, verification, and recommended next action in `Handoff to Parent`.
-3. Copy a concise handoff into the parent `progress.md`, `activeContext.md`,
-   and `sprintReview.md`.
-4. Resume the next pending sibling, or resume the parent loop.
-
-If a child is blocked, record the blocker in both child and parent contexts. The coordinator resolves it within scope or pauses when a user decision is needed. A child cannot mark the parent GOAL complete. Keep execution IDs stable and preserve context at the three-level nesting limit. Handle further work as a slice of the current subgoal when possible.
-
-### Parent Completion Cleanup
-
-Subgoal folders are execution context. When the parent GOAL is
-completed, first retain a concise completion/handoff summary in the parent
-memory bank. Before cleanup, mark every unfinished child as `cancelled` or
-`superseded`, record why it is no longer required, and include that disposition
-in the parent summary. Then remove that parent's generated `subgoals/`
-directory.
-
-This lifecycle cleanup is the sole exception to `auto_delete: never`. It is
-allowed only for subgoal folders generated by this workflow; never remove
-user-created files or the parent MLMS memory bank. If parent stops blocked or
-incomplete, keep all subgoal folders intact for resumption.
-
+Review the integrated result and summarize it in parent memory first. Resolve conflicting proposals before publication. Use `complete --success` with the reviewed cursor and subgoal digest to promote approved decisions and remove reviewed scratch files. A plain `complete` retains scratch. Use `clean` to retry pending publication. Never recursively delete scratch or remove unknown files.
 
 ## Git Evidence and Decision Scope
 
 Use Git as evidence for implementation association and merge state. Record relevant app repository, branch, worktree, commits, base/target branch, review, and merge evidence on the existing subgoal. Merge status is `merged`, `not merged`, or `unknown`. Use ancestry for normal merges. Branch deletion is never proof. A squash merge without reliable local evidence remains `unknown`.
 
-At loop start, before planning after a successful implementation commit, and during review, run `bin/reconcile-subgoal.sh <worktree-root> <subgoal-id> <target-branch>` when local evidence is available. It updates existing subgoal evidence, progress, and sprint review idempotently under lock. Preserve handoff and acceptance criteria. Reconciliation leaves subgoal status active: evaluate criteria and verification yourself, then mark completed only if all conditions are met. Reevaluate parent GOAL; required remaining child work keeps it open. Merge never completes a subgoal or parent GOAL by itself.
+At loop start, before planning after a successful implementation commit, and during review, run `bin/reconcile-subgoal.sh <application_root> <subgoal-id> <target-branch>` when local evidence is available. It updates existing subgoal evidence, progress, and sprint review idempotently under lock. Preserve handoff and acceptance criteria. Reconciliation leaves subgoal status active: evaluate criteria and verification yourself, then mark completed only if all conditions are met. Reevaluate parent GOAL; required remaining child work keeps it open. Merge never completes a subgoal or parent GOAL by itself.
 
 Decision log keeps existing accepted decisions. Mark decisions as project-wide accepted, goal/subgoal scoped, branch proposal, or superseded. Preserve conflicting proposals and expose conflict; do not promote either to project-wide accepted until explicitly resolved. Accepted global decisions remain visible to every execution.
 
@@ -245,8 +182,8 @@ For each iteration:
    - build
    - manual verification when no automated checks exist
 6. Review diff against GOAL and acceptance criteria.
-7. Acquire MLMS update lock; reload latest state; apply only scoped changes; validate; release lock.
-8. Commit application and MLMS repositories separately, only when each policy permits and checks/review are green. Never push or merge automatically.
+7. Workers return their checkpoint. The coordinator reloads and updates scoped memory under the MLMS lock.
+8. Commit application and durable memory paths separately, only when each policy permits and checks/review are green. Never push or merge automatically.
 9. Continue to next slice or stop.
 
 ## Stop Conditions
@@ -503,7 +440,7 @@ Report material changes, decisions, blockers, and verified outcomes. Include che
 
 Ask before:
 
-- deleting files, except lifecycle cleanup of workflow-generated `subgoals/`
+- deleting files, except lifecycle cleanup of reviewed files in `.mlms.sup/`
   after the parent GOAL is completed and summarized
 - rewriting large existing documents
 - changing public APIs

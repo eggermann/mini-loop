@@ -133,7 +133,7 @@ canonical_name=${canonical_worktree##*/}
 [ -n "$canonical_name" ] && [ "$canonical_name" != "." ] || fail "invalid canonical repository folder name"
 workspace_root=${canonical_worktree%/*}
 [ -n "$workspace_root" ] || workspace_root=/
-mlms_root="$workspace_root/.mlms-$canonical_name"
+mlms_root="$canonical_worktree/.mlms"
 
 # --local reads the shared repository config, including from linked worktrees.
 # Keep the trailing newline(s) until validation to detect duplicate values.
@@ -143,10 +143,28 @@ if configured_root=$(git -C "$canonical_worktree" config --local --no-includes -
 else
   config_status=$?
   [ "$config_status" -eq 1 ] || fail "cannot read local mlms.root configuration"
+  [ ! -L "$mlms_root" ] && [ ! -L "$canonical_worktree/.mlms.sup" ] &&
+    [ ! -e "$mlms_root/.git" ] && [ ! -L "$mlms_root/.git" ] ||
+    fail "embedded memory requires plain directories without nested Git metadata"
+  legacy="$workspace_root/.mlms-$canonical_name"
+  if [ -d "$legacy" ] && [ ! -f "$mlms_root/projectBrief.md" ]; then
+    fail "existing memory at $legacy; set git config --local mlms.root to that path or import reviewed memory first"
+  fi
 fi
 
 if [ -n "${MLMS_LOCKED_ROOT:-}" ] && [ "$mlms_root" != "$MLMS_LOCKED_ROOT" ]; then
   fail "MLMS root changed since the update lock was acquired"
+fi
+
+if [ "${2:-}" = --require-lock ]; then
+  lock="$mlms_root.update-lock"
+  if [ "$mlms_root" = "$canonical_worktree/.mlms" ]; then
+    lock="$mlms_root/.update-lock"
+    [ "$worktree_root" = "$canonical_worktree" ] || fail "update from primary checkout only"
+  fi
+  [ "${MLMS_ROLE:-}" = coordinator ] && [ "${MLMS_LOCKED_ROOT:-}" = "$mlms_root" ] &&
+    [ "$(head -n 1 "$lock/owner" 2>/dev/null)" = "pid=$3" ] ||
+    fail "internal update requires the coordinator lock"
 fi
 
 branch=$(git -C "$worktree_root" branch --show-current 2>/dev/null) || fail "cannot resolve current branch"

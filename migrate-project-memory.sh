@@ -8,10 +8,14 @@ if [ "${1:-}" != --unlocked ]; then
   exec "$SCRIPT_DIR/mlms-lock.sh" "$TARGET_DIR" -- "$SCRIPT_DIR/migrate-project-memory.sh" --unlocked "$TARGET_DIR"
 fi
 TARGET_DIR=${2:-.}
-RESOLVED=$("$SCRIPT_DIR/resolve-project.sh" "$TARGET_DIR") || exit $?
+RESOLVED=$("$SCRIPT_DIR/resolve-project.sh" "$TARGET_DIR" --require-lock "$PPID") || exit $?
 APPLICATION_ROOT=$(printf '%s\n' "$RESOLVED" | sed -n 's/^application_root=//p')
 MLMS_ROOT=$(printf '%s\n' "$RESOLVED" | sed -n 's/^mlms_root=//p')
 LEGACY_ROOT="$APPLICATION_ROOT/.mlms"
+[ "$LEGACY_ROOT" != "$MLMS_ROOT" ] || {
+  echo "migrate-project-memory: export requires an explicit external mlms.root" >&2
+  exit 1
+}
 [ -d "$LEGACY_ROOT" ] || { echo "migrate-project-memory: no embedded .mlms directory at $LEGACY_ROOT" >&2; exit 1; }
 [ -n "$MLMS_ROOT" ] || { echo "migrate-project-memory: resolver returned no MLMS root" >&2; exit 1; }
 [ ! -L "$MLMS_ROOT" ] || { echo "migrate-project-memory: sibling MLMS path must not be a symlink" >&2; exit 1; }

@@ -15,7 +15,7 @@ Decision:
 Use a Markdown memory bank for durable context and a Scrum/Vibe mini-loop for planning, implementation, review, retrospective, and memory updates.
 
 Consequences:
-Codex reads and updates the relevant sibling MLMS context under the shared update lock.
+Only the coordinator updates shared memory under lock. Read accepted ADRs in `.mlms/decisions/`. Subgoal decisions in `.mlms.sup/` remain proposals until consolidated and verified.
 
 ## Proposals
 

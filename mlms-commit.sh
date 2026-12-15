@@ -15,19 +15,29 @@ TARGET_DIR=${2:-.}
 MESSAGE=${3:-}
 [ -n "$MESSAGE" ] && [ "$#" -ge 4 ] || { echo "mlms-commit: message and explicit paths required" >&2; exit 2; }
 shift 3
-RESOLVED=$("$SCRIPT_DIR/resolve-project.sh" "$TARGET_DIR") || exit $?
+RESOLVED=$("$SCRIPT_DIR/resolve-project.sh" "$TARGET_DIR" --require-lock "$PPID") || exit $?
 MLMS_ROOT=$(printf '%s\n' "$RESOLVED" | sed -n 's/^mlms_root=//p')
-[ -d "$MLMS_ROOT/.git" ] || { echo "mlms-commit: sibling MLMS is not an independent Git repository" >&2; exit 1; }
+APPLICATION_ROOT=$(printf '%s\n' "$RESOLVED" | sed -n 's/^application_root=//p')
+export GIT_LITERAL_PATHSPECS=1
+[ "$MLMS_ROOT" = "$APPLICATION_ROOT/.mlms" ] || [ -d "$MLMS_ROOT/.git" ] || { echo "mlms-commit: sibling MLMS is not an independent Git repository" >&2; exit 1; }
 for path do
   case "$path" in
-    ''|/*|..|../*|*/..|*/../*|.git|.git/*) echo "mlms-commit: unsafe MLMS-relative path: $path" >&2; exit 2 ;;
+    ''|/*|.|./*|*/.|*/./*|*//*|..|../*|*/..|*/../*|.git|.git/*) echo "mlms-commit: unsafe MLMS-relative path: $path" >&2; exit 2 ;;
   esac
+  if [ "$MLMS_ROOT" = "$APPLICATION_ROOT/.mlms" ]; then
+    case "$path" in orchestration/*|executions/*|.update-lock/*) echo "cannot commit runtime state" >&2; exit 2 ;; esac
+    [ ! -d "$MLMS_ROOT/$path" ] && [ ! -L "$MLMS_ROOT/$path" ] || exit 2
+  fi
   if [ ! -f "$MLMS_ROOT/$path" ] && ! git -C "$MLMS_ROOT" ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
     echo "mlms-commit: expected existing or tracked path not found: $path" >&2
     exit 1
   fi
-  git -C "$MLMS_ROOT" add -f -- "$path"
 done
+if [ "$MLMS_ROOT" = "$APPLICATION_ROOT/.mlms" ]; then
+  git -C "$MLMS_ROOT" add -- "$@"
+else
+  git -C "$MLMS_ROOT" add -f -- "$@"
+fi
 if git -C "$MLMS_ROOT" diff --cached --quiet -- "$@"; then
   echo "mlms-commit: no material changes; no commit created"
   exit 0

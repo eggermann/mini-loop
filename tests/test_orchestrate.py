@@ -36,13 +36,16 @@ sys.exit(main(["--locked", *args]))
 
 class OrchestrationTest(unittest.TestCase):
     def setUp(self):
+        role = patch.dict(os.environ, MLMS_ROLE="coordinator")
+        role.start()
+        self.addCleanup(role.stop)
         workspace = tempfile.TemporaryDirectory()
         self.addCleanup(workspace.cleanup)
         self.app = Path(workspace.name).resolve() / "app"
         self.app.mkdir()
         subprocess.run(["git", "init", "-q", self.app], check=True)
         subprocess.run([ROOT / "init-project-memory.sh", self.app], check=True, capture_output=True)
-        self.memory = self.app.parent / ".mlms-app"
+        self.memory = self.app / ".mlms"
         self.cli = [sys.executable, ROOT / "orchestrate.py"]
         self.call("init", "Parent goal")
 
@@ -76,6 +79,169 @@ class OrchestrationTest(unittest.TestCase):
                                  self.app, "run", *map(str, args)],
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 97, (args, result.stdout, result.stderr))
+
+    def subgoal(self, name, checkout=None, *options):
+        record = self.call("subgoal", name, checkout or self.app, "Verify " + name, *options)
+        return Path(record["context_root"])
+
+    def finish(self, folder, decision):
+        record = folder / "subgoal.md"
+        text = record.read_text().replace("## Status\nactive", "## Status\ncompleted")
+        record.write_text(text + "Tests passed. Ready to integrate.\n")
+        draft = folder / "decisions" / "001-store.md"
+        draft.write_text(decision)
+        return draft
+
+    def consolidate(self, sources, result, name="001-store.md"):
+        target = self.app / ".mlms.sup/run/consolidated" / name
+        target.write_text(f"Sources: {sources}\n{result}")
+        return target
+
+    def test_worktree_reads_and_coordinator_writes(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-C", self.app, *args], text=True)
+        self.assertFalse((self.memory / ".git").exists())
+        git("config", "user.name", "Test")
+        git("config", "user.email", "test@example.invalid")
+        git("commit", "-qm", "base", "--allow-empty")
+        linked = self.app.parent / "linked"
+        git("worktree", "add", "-qb", "feature", linked)
+        folder = self.subgoal("api", linked)
+        self.assertEqual(folder, self.app / ".mlms.sup/run/api")
+        context = subprocess.check_output([ROOT / "select-context.sh", linked], text=True)
+        self.assertIn(f"context_root={folder}\n", context)
+        self.call("subgoal", "other", linked, "duplicate checkout", expected=1)
+        self.assertNotEqual(subprocess.run([*self.cli, linked, "run", "pause", "1", "Why?"],
+                                           capture_output=True).returncode, 0)
+        self.assertEqual(json.loads(subprocess.check_output([*self.cli, linked, "run", "status"])),
+                         self.call("status"))
+        with patch.dict(os.environ, MLMS_ROLE="worker"):
+            self.call("reserve", "worker", "Write attempt", expected=1)
+            self.assertEqual(self.call("status")["workers"], {})
+        self.assertEqual(git("ls-files", "--others", "--exclude-standard", "--",
+                             ".mlms.sup", ".mlms/orchestration"), "")
+        git("checkout", "-qb", "changed")
+        self.call("reserve", "worker", "Wrong branch", expected=1)
+        (self.app / "unrelated").touch()
+        git("add", "unrelated")
+        subprocess.run([ROOT / "mlms-commit.sh", self.app, "memory", "projectBrief.md"],
+                       capture_output=True, check=True)
+        self.assertEqual(git("diff", "--cached", "--name-only"), "unrelated\n")
+        self.assertEqual(git("ls-tree", "-r", "--name-only", "HEAD"), ".mlms/projectBrief.md\n")
+
+        clone = self.app.parent / "fresh"
+        git("clone", "-q", str(self.app), str(clone))
+        self.assertNotEqual(subprocess.run([*self.cli, clone, "new", "init", "New goal"],
+                                           capture_output=True).returncode, 0)
+        subprocess.run([ROOT / "init-project-memory.sh", clone], capture_output=True, check=True)
+        subprocess.run([*self.cli, clone, "new", "init", "New goal"], capture_output=True, check=True)
+        self.assertTrue((clone / ".mlms/orchestration/new/run.json").is_file())
+
+    def test_success_only_cleans_reviewed_run(self):
+        first = self.subgoal("api")
+        self.finish(first, "Decision")
+        self.consolidate("api/001-store.md", "Decision")
+        other = [*self.cli, self.app, "other"]
+        subprocess.run([*other, "init", "Other goal"], capture_output=True, check=True)
+        folder = json.loads(subprocess.check_output([*other, "subgoal", "api", self.app, "Other API"]))
+        self.close_run("Done", "--evidence", "Parent tests", "--success", "--review",
+                       self.call("status", "--full")["review"])
+        self.assertFalse(first.exists())
+        self.assertTrue((Path(folder["context_root"]) / "subgoal.md").is_file())
+
+    def test_adr_conflicts_and_stale_review_keep_all_drafts(self):
+        parent = self.subgoal("api")
+        child = self.subgoal("tests", self.app, "--parent", "api")
+        close = ("Verified", "--evidence", "Integration passed", "--success", "--review")
+        self.close_run(*close, self.call("status", "--full")["review"], expected=1)
+        first = self.finish(parent, "Use files")
+        second = self.finish(child, "Use DB")
+        reviewed = self.call("status", "--full")
+        self.close_run(*close, reviewed["review"], expected=1)
+        self.assertEqual(first.read_text(), "Use files")
+        self.assertEqual(second.read_text(), "Use DB")
+        self.assertFalse((self.memory / "decisions").exists())
+        consolidated = self.consolidate("api/001-store.md", "Use files")
+        self.close_run(*close, self.call("status", "--full")["review"], expected=1)
+        self.consolidate("api/001-store.md, tests/001-store.md", "Use files")
+        second.write_text("Use files")
+        self.close_run(*close, reviewed["review"], expected=1)
+        target = self.memory / "decisions" / first.name
+        target.parent.mkdir()
+        target.write_text("Previous decision")
+        digest = self.call("status", "--full")["review"]
+        self.close_run(*close, digest, expected=1)
+        self.assertEqual(target.read_text(), "Previous decision")
+        self.assertTrue(consolidated.exists())
+        self.assertEqual(self.call("status")["phase"], "running")
+        target.write_text("Use files")
+        ignored = self.app / ".gitignore"
+        ignored.write_text("/.mlms/decisions/\n")
+        self.close_run(*close, digest, expected=1)
+        self.assertTrue(first.exists())
+        ignored.write_text("")
+        self.close_run(*close, digest)
+        self.assertEqual(target.read_text(), "Use files")
+        self.assertFalse((self.app / ".mlms.sup").exists())
+
+    def test_retry_after_interrupted_subgoal_creation(self):
+        self.stop_after_write("/api/subgoal.md", "subgoal", "api", self.app, "Verify api")
+        self.call("subgoal", "api", self.app, "Another goal", expected=1)
+        self.subgoal("api")
+        self.assertEqual(self.call("status")["cursor"], 1)
+        self.call("complete", "Done", "--success", "--evidence", "Tests", "--cursor", 1,
+                  "--review", self.call("status", "--full")["review"], expected=1)
+
+    def test_only_consolidated_decisions_are_published(self):
+        first = self.subgoal("api")
+        self.finish(first, "Use files")
+        second = self.subgoal("tests")
+        self.finish(second, "Validate file contents")
+        (second / "decisions/002-other.md").write_text("Separate decision")
+        self.consolidate("api/001-store.md, tests/001-store.md", "Use validated files")
+        self.consolidate("tests/002-other.md", "Independent", "002-other.md")
+        self.close_run("Done", "--evidence", "Verified", "--success", "--review",
+                       self.call("status", "--full")["review"])
+        decisions = self.memory / "decisions"
+        self.assertEqual({p.name: p.read_text() for p in decisions.iterdir()},
+                         {"001-store.md": "Use validated files", "002-other.md": "Independent"})
+        self.assertFalse((self.app / ".mlms.sup").exists())
+
+    def test_publication_recovery_after_committed_success(self):
+        folder = self.subgoal("api")
+        draft = self.finish(folder, "Reviewed")
+        self.consolidate("api/001-store.md", "Reviewed")
+        keep = folder / "personal.txt"
+        keep.write_text("Keep")
+        reviewed = self.call("status", "--full")
+        self.stop_after_write("/run/run.json", "complete", "Delivered", "--success",
+                              "--evidence", "Verified", "--cursor", reviewed["cursor"],
+                              "--review", reviewed["review"])
+        self.assertTrue(self.call("status")["publication_pending"])
+        draft.write_text("Changed")
+        self.call("clean", expected=1)
+        self.assertEqual(draft.read_text(), "Changed")
+        draft.write_text("Reviewed")
+        self.call("clean")
+        self.call("clean")
+        self.assertFalse(self.call("status")["publication_pending"])
+        self.assertFalse(draft.exists())
+        self.assertEqual(keep.read_text(), "Keep")
+        self.assertEqual((self.memory / "decisions" / draft.name).read_text(), "Reviewed")
+
+    def test_unsuccessful_closure_and_symlinks_preserve_context(self):
+        folder = self.subgoal("api")
+        draft = self.finish(folder, "Reviewed")
+        self.consolidate("api/001-store.md", "Reviewed")
+        outside = self.app.parent / "outside"
+        outside.mkdir()
+        (self.memory / "decisions").symlink_to(outside, target_is_directory=True)
+        self.close_run("Done", "--evidence", "Verified", "--success", "--review",
+                       self.call("status", "--full")["review"], expected=1)
+        self.close_run("Stopped", "--evidence", "Missing integration", "--remaining", "Integrate")
+        self.call("clean")
+        self.assertEqual(draft.read_text(), "Reviewed")
+        self.assertFalse(list(outside.iterdir()))
 
     def test_stale_commands_cannot_change_newer_slices(self):
         first = self.start("worker")
@@ -148,7 +314,7 @@ class OrchestrationTest(unittest.TestCase):
         self.call("bind", "second", "cli", "second-session")
         first = self.call("begin", "first", 1, 0)["ticket"]
         second = self.call("begin", "second", 1, 0)["ticket"]
-        lock = self.memory.with_name(self.memory.name + ".update-lock")
+        lock = self.memory / ".update-lock"
         lock.mkdir()
         self.report("first", first, expected=75)
         self.assertEqual(self.call("status", "--worker", "first")["status"], "running")
@@ -174,7 +340,7 @@ class OrchestrationTest(unittest.TestCase):
     def test_internal_mode_requires_lock_context(self):
         self.call("reserve", "worker", "Subgoal", expected=1, internal=True)
         self.call("reserve", "worker", "Subgoal", expected=1, internal=True, locked_root=self.memory)
-        lock = self.memory.with_name(self.memory.name + ".update-lock")
+        lock = self.memory / ".update-lock"
         lock.mkdir()
         (lock / "owner").write_text(f"pid={os.getppid()}\n", encoding="utf-8")
         self.call("reserve", "worker", "Subgoal", expected=1, internal=True, locked_root=self.memory)
