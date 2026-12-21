@@ -137,6 +137,19 @@ class OrchestrationTest(unittest.TestCase):
         subprocess.run([*self.cli, clone, "new", "init", "New goal"], capture_output=True, check=True)
         self.assertTrue((clone / ".mlms/orchestration/new/run.json").is_file())
 
+    def test_repeated_reconciliation_preserves_review(self):
+        subprocess.run(["git", "-C", self.app, "-c", "user.name=Test", "-c",
+                        "user.email=test@example.invalid", "commit", "-qm", "base",
+                        "--allow-empty"], check=True)
+        record = self.subgoal("api") / "subgoal.md"
+        reconcile = [ROOT / "reconcile-subgoal.sh", self.app, "api", "HEAD"]
+        subprocess.run(reconcile, check=True, capture_output=True)
+        before = record.read_bytes()
+        review = self.call("status", "--full")["review"]
+        subprocess.run(reconcile, check=True, capture_output=True)
+        self.assertEqual(record.read_bytes(), before)
+        self.assertEqual(self.call("status", "--full")["review"], review)
+
     def test_success_only_cleans_reviewed_run(self):
         first = self.subgoal("api")
         self.finish(first, "Decision")

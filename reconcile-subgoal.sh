@@ -111,9 +111,14 @@ fi
 EVIDENCE_HASH=$(printf %s "$EVIDENCE" | cksum | awk '{print $1}')
 MARKER="<!-- mlms-reconcile:$SUBGOAL_ID:$TARGET_COMMIT:$STATUS:$EVIDENCE_HASH -->"
 TEMP_FILE="$SUBGOAL_FILE.tmp.$$"
-awk '/^## Git Reconciliation$/ { skipping=1; next } /^## / { skipping=0 } !skipping { print }' "$SUBGOAL_FILE" > "$TEMP_FILE"
+# Reuse the existing separator so an unchanged review keeps the same digest.
+awk '
+  /^## Git Reconciliation$/ { skipping=1; next }
+  /^## / { skipping=0 }
+  !skipping { print; last=$0 }
+  END { if (last != "") print "" }
+' "$SUBGOAL_FILE" > "$TEMP_FILE"
 cat >> "$TEMP_FILE" <<DOC
-
 ## Git Reconciliation
 - Status: $STATUS
 - Implementation branch: $IMPL_BRANCH
