@@ -51,7 +51,7 @@ Run `python3 orchestrate.py <checkout> <run-id> preflight` to check readiness fo
 }
 ```
 
-A completed inspection exits zero even with blockers. Use `ready` to check the result. A missing run or invalid command exits nonzero. The preview checks the coordinator branch, run phase, worker acceptance, subgoal completion, proposal coverage and destination conflicts. Counts refer to files in the current snapshot and are `null` after closure or when inspection fails.
+A completed inspection exits zero even with blockers. Use `ready` to check the result. A missing run or invalid command exits nonzero. The preview checks the coordinator branch, run phase, worker acceptance, subgoal completion, proposal coverage and destination conflicts. For in-repo memory it also checks that Git ignores the runtime directories and tracks no runtime files. Counts refer to files in the current snapshot and are `null` after closure or when inspection fails.
 
 Readiness is advisory. Files may change during or after inspection. The coordinator must still review `status --full` and verify the outcome. Completion rechecks the cursor, review digest and publication conditions under lock.
 

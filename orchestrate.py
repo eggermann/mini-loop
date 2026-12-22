@@ -204,6 +204,10 @@ def preflight(app, scratch, state):
         blockers.append("return to the original coordinator branch before updating this run")
     counts = None
     if state["phase"] != "complete":
+        runtime = subprocess.run([SCRIPTS / "mlms-lock.sh", app, "--check-runtime"],
+                                 capture_output=True, text=True)
+        if runtime.returncode:
+            blockers.append(runtime.stderr.strip() or "cannot verify Git runtime settings")
         try:
             files = snapshot(scratch, state) if state.get("subgoals") else {}
             _, counts, issues = inspect_publication(app, files)

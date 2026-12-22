@@ -199,6 +199,40 @@ class OrchestrationTest(unittest.TestCase):
         self.assertEqual(self.call("status", "--full"), reviewed)
         self.assertEqual(target.read_text(), "Another decision")
 
+    def test_preflight_detects_missing_runtime_exclusions(self):
+        exclude = self.app / ".git/info/exclude"
+        original = exclude.read_text()
+        before = self.call("status", "--full")
+        for path in (".mlms.sup", ".mlms/orchestration", ".mlms/executions", ".mlms/.update-lock"):
+            with self.subTest(path=path):
+                changed = original.replace(f"/{path}/\n", "")
+                self.assertNotEqual(original, changed)
+                exclude.write_text(changed)
+                with patch.dict(os.environ, MLMS_ROLE="worker"):
+                    preview = self.call("preflight")
+                self.assertFalse(preview["ready"])
+                error = self.close_run("Done", "--evidence", "Verified", "--success", expected=1)
+                self.assertIn("init-project-memory.sh", error)
+                self.assertIn(path, error)
+                self.assertIn(error.strip(), preview["blockers"])
+                self.assertEqual(exclude.read_text(), changed)
+                self.assertEqual(self.call("status", "--full"), before)
+        exclude.write_text(original)
+        self.assertTrue(self.call("preflight")["ready"])
+
+    def test_preflight_rejects_tracked_runtime_files(self):
+        git = ["git", "-C", self.app]
+        subprocess.run([*git, "add", "-f", "--", ".mlms/orchestration/run/run.json"], check=True)
+        before = self.call("status", "--full")
+        index = subprocess.check_output([*git, "ls-files", "--stage"])
+        preview = self.call("preflight")
+        self.assertFalse(preview["ready"])
+        error = self.close_run("Done", "--evidence", "Verified", "--success", expected=1)
+        self.assertIn("runtime files must be untracked", error)
+        self.assertIn("runtime files must be untracked", " ".join(preview["blockers"]))
+        self.assertEqual(subprocess.check_output([*git, "ls-files", "--stage"]), index)
+        self.assertEqual(self.call("status", "--full"), before)
+
     def test_preflight_reports_multiple_blockers_together(self):
         parent = self.subgoal("api")
         child = self.subgoal("tests", self.app, "--parent", "api")
