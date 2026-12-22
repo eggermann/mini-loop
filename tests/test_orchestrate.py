@@ -150,6 +150,34 @@ class OrchestrationTest(unittest.TestCase):
         self.assertEqual(record.read_bytes(), before)
         self.assertEqual(self.call("status", "--full")["review"], review)
 
+    def test_legacy_reconciliation_preserves_pending_publication(self):
+        subprocess.run(["git", "-C", self.app, "-c", "user.name=Test", "-c",
+                        "user.email=test@example.invalid", "commit", "-qm", "base",
+                        "--allow-empty"], check=True)
+        folder = self.subgoal("api")
+        draft = self.finish(folder, "Reviewed")
+        self.consolidate("api/001-store.md", "Reviewed")
+        reconcile = [ROOT / "reconcile-subgoal.sh", self.app, "api", "HEAD"]
+        subprocess.run(reconcile, check=True, capture_output=True)
+
+        # A run started before --run stored only the subgoal ID in this marker.
+        record = folder / "subgoal.md"
+        legacy = record.read_bytes().replace(b"mlms-reconcile:run:api:", b"mlms-reconcile:api:")
+        self.assertIn(b"mlms-reconcile:api:", legacy)
+        record.write_bytes(legacy)
+        reviewed = self.call("status", "--full")
+        self.stop_after_write("/run/run.json", "complete", "Delivered", "--success",
+                              "--evidence", "Verified", "--cursor", reviewed["cursor"],
+                              "--review", reviewed["review"])
+        self.assertTrue(self.call("status")["publication_pending"])
+        for options in ([], ["--run", "run"]):
+            subprocess.run([*reconcile, *options], check=True, capture_output=True)
+            self.assertEqual(record.read_bytes(), legacy)
+        self.call("clean")
+        self.assertFalse(self.call("status")["publication_pending"])
+        self.assertFalse(folder.exists())
+        self.assertEqual((self.memory / "decisions" / draft.name).read_text(), "Reviewed")
+
     def test_success_only_cleans_reviewed_run(self):
         first = self.subgoal("api")
         self.finish(first, "Decision")

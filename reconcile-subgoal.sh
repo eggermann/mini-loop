@@ -137,6 +137,14 @@ EVIDENCE_HASH=$(printf %s "$EVIDENCE" | cksum | awk '{print $1}')
 # Infer the run for unambiguous calls so both forms deduplicate identically.
 EVIDENCE_ID="${RUN_ID:+$RUN_ID:}$SUBGOAL_ID"
 MARKER="<!-- mlms-reconcile:$EVIDENCE_ID:$TARGET_COMMIT:$STATUS:$EVIDENCE_HASH -->"
+# The reviewed subgoal can predate run-scoped evidence. Keep its exact marker
+# for unchanged evidence so an interrupted publication can still verify it.
+# Shared logs always use the run-scoped marker.
+RECORD_MARKER=$MARKER
+LEGACY_MARKER="<!-- mlms-reconcile:$SUBGOAL_ID:$TARGET_COMMIT:$STATUS:$EVIDENCE_HASH -->"
+if [ -n "$RUN_ID" ] && grep -Fqx "$LEGACY_MARKER" "$SUBGOAL_FILE"; then
+  RECORD_MARKER=$LEGACY_MARKER
+fi
 TEMP_FILE="$SUBGOAL_FILE.tmp.$$"
 # Reuse the existing separator so an unchanged review keeps the same digest.
 awk '
@@ -152,7 +160,7 @@ cat >> "$TEMP_FILE" <<DOC
 - Target branch: $TARGET_BRANCH
 - Target commit: $TARGET_COMMIT
 - Evidence: $EVIDENCE
-$MARKER
+$RECORD_MARKER
 DOC
 if ! cmp -s "$SUBGOAL_FILE" "$TEMP_FILE"; then mv "$TEMP_FILE" "$SUBGOAL_FILE"; else rm -f "$TEMP_FILE"; fi
 
