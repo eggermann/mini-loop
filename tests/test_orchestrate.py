@@ -162,6 +162,88 @@ class OrchestrationTest(unittest.TestCase):
         self.assertFalse(first.exists())
         self.assertTrue((Path(folder["context_root"]) / "subgoal.md").is_file())
 
+    def test_preflight_is_read_only_and_completion_rechecks_destinations(self):
+        folder = self.subgoal("api")
+        self.finish(folder, "Use files")
+        self.consolidate("api/001-store.md", "Use files")
+        reviewed = self.call("status", "--full")
+
+        # An existing lock and worker role must not prevent a read-only preview.
+        lock = self.memory / ".update-lock"
+        lock.mkdir()
+        (lock / "owner").write_text("held\n")
+
+        def contents():
+            return {p: p.read_bytes() if p.is_file() else None
+                    for root in (self.memory, self.app / ".mlms.sup") for p in root.rglob("*")}
+
+        before = contents()
+        with patch.dict(os.environ, MLMS_ROLE="worker"):
+            result = self.call("preflight")
+        self.assertTrue(result["ready"])
+        self.assertEqual(result["blockers"], [])
+        self.assertEqual(result["counts"], {"subgoals": 1, "completed_subgoals": 1,
+                                             "proposals": 1, "consolidated": 1})
+        self.assertEqual(contents(), before)
+        self.assertEqual(self.call("status", "--full"), reviewed)
+        (lock / "owner").unlink()
+        lock.rmdir()
+
+        # The target is outside the review digest. Completion must recheck it.
+        target = self.memory / "decisions/001-store.md"
+        target.parent.mkdir()
+        target.write_text("Another decision")
+        error = self.close_run("Done", "--evidence", "Verified", "--success", "--review",
+                               reviewed["review"], cursor=reviewed["cursor"], expected=1)
+        self.assertIn("conflict with existing ADR", error)
+        self.assertEqual(self.call("status", "--full"), reviewed)
+        self.assertEqual(target.read_text(), "Another decision")
+
+    def test_preflight_reports_multiple_blockers_together(self):
+        parent = self.subgoal("api")
+        child = self.subgoal("tests", self.app, "--parent", "api")
+        self.finish(child, "Use files")
+        (parent / "decisions/other.md").write_text("Missing")
+        self.consolidate("tests/001-store.md, tests/001-store.md, api/unknown.md", "Combine")
+        target = self.memory / "decisions/001-store.md"
+        target.parent.mkdir()
+        target.write_text("Conflict")
+        self.call("reserve", "tester", "Work")
+        self.call("pause", 1, "Approval?")
+        before = self.call("status", "--full")
+        result = self.call("preflight")
+        self.assertFalse(result["ready"])
+        self.assertEqual(result["counts"], {"subgoals": 2, "completed_subgoals": 1,
+                                             "proposals": 2, "consolidated": 1})
+        self.assertCountEqual(result["blockers"], [
+            "run is paused", "worker tester: reserved", "unfinished subgoal: api/subgoal.md",
+            "missing ADR source: api/other.md", "proposal assigned twice: tests/001-store.md",
+            "unknown ADR source: api/unknown.md", f"conflict with existing ADR: {target}"])
+        self.assertEqual(self.call("status", "--full"), before)
+        self.assertEqual(target.read_text(), "Conflict")
+
+    def test_preflight_without_subgoals_skips_publication_checks(self):
+        # Like complete, skip unrelated destination files when no publication is planned.
+        (self.memory / "decisions").write_text("Unrelated")
+        preview = self.call("preflight")
+        self.assertTrue(preview["ready"])
+        self.assertEqual(preview["counts"], {"subgoals": 0, "completed_subgoals": 0,
+                                             "proposals": 0, "consolidated": 0})
+        self.close_run("Done", "--evidence", "Verified", "--success")
+
+    def test_preflight_without_adrs_and_after_closure(self):
+        record = self.subgoal("api") / "subgoal.md"
+        record.write_text(record.read_text().replace("## Status\nactive", "## Status\ncompleted"))
+        preview = self.call("preflight")
+        self.assertTrue(preview["ready"])
+        self.assertEqual(preview["counts"]["proposals"], 0)
+        self.close_run("Done", "--evidence", "Verified", "--success", "--review",
+                       self.call("status", "--full")["review"])
+        closed = self.call("preflight")
+        self.assertFalse(closed["ready"])
+        self.assertEqual(closed["blockers"], ["run is complete"])
+        self.assertFalse((self.app / ".mlms.sup").exists())
+
     def test_adr_conflicts_and_stale_review_keep_all_drafts(self):
         parent = self.subgoal("api")
         child = self.subgoal("tests", self.app, "--parent", "api")

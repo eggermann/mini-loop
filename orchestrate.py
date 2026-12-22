@@ -130,43 +130,88 @@ def digest(files):
     return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 
 
-def check_publication(app, files):
+def inspect_publication(app, files):
+    counts = {"subgoals": 0, "completed_subgoals": 0, "proposals": 0, "consolidated": 0}
+    if not files:
+        return {}, counts, []
     decisions = safe(app / ".mlms" / "decisions")
     require(not decisions.exists() or decisions.is_dir(), "invalid decisions directory")
     require(not (decisions / ".git").exists() and not (decisions / ".git").is_symlink(),
             "decisions must belong to the application repository")
     proposals, covered, approved = set(), set(), {}
-    for name, content in files.items():
+    blockers = []
+    for name, content in sorted(files.items()):
         relative = Path(name)
         require(not relative.is_absolute() and ".." not in relative.parts, "invalid archived path")
         if relative.name == "subgoal.md":
-            require(content.splitlines()[1:3] == ["## Status", "completed"],
-                    f"unfinished subgoal: {name}")
+            counts["subgoals"] += 1
+            if content.splitlines()[1:3] == ["## Status", "completed"]:
+                counts["completed_subgoals"] += 1
+            else:
+                blockers.append(f"unfinished subgoal: {name}")
         elif relative.parent.name == "decisions":
-            require(content.strip(), f"empty proposal: {name}")
+            if not content.strip():
+                blockers.append(f"empty proposal: {name}")
             proposals.add(f"{relative.parent.parent.name}/{relative.name}")
         else:
+            counts["consolidated"] += 1
             header, _, body = content.partition("\n")
-            require(relative.parent == Path("consolidated") and header.startswith("Sources: ")
-                    and body.strip(), f"invalid consolidated ADR: {name}")
+            if (relative.parent != Path("consolidated") or not header.startswith("Sources: ")
+                    or not body.strip()):
+                blockers.append(f"invalid consolidated ADR: {name}")
+                continue
             for item in header[len("Sources: "):].split(","):
                 source = item.strip()
-                require(source not in covered, f"proposal assigned twice: {source}")
+                if source in covered:
+                    blockers.append(f"proposal assigned twice: {source}")
                 covered.add(source)
             target = safe(decisions / relative.name)
             if target.exists():
-                require(target.is_file() and target.read_bytes() == body.encode(),
-                        f"conflict with existing ADR: {target}")
+                if not target.is_file() or target.read_bytes() != body.encode():
+                    blockers.append(f"conflict with existing ADR: {target}")
             else:
                 tracked = subprocess.check_output(
                     ["git", "-C", app, "ls-files", "--", target.relative_to(app)])
-                require(not tracked, f"tracked ADR missing from working tree: {target}")
+                if tracked:
+                    blockers.append(f"tracked ADR missing from working tree: {target}")
             ignored = subprocess.run(
                 ["git", "-C", app, "check-ignore", "-q", "--", target.relative_to(app)])
-            require(ignored.returncode == 1, f"ADR must be trackable in Git: {target}")
+            if ignored.returncode != 1:
+                blockers.append(f"ADR must be trackable in Git: {target}")
             approved[target] = body
-    require(covered == proposals, f"unresolved or unknown ADR sources: {sorted(covered ^ proposals)}")
+    counts["proposals"] = len(proposals)
+    blockers.extend(f"missing ADR source: {name}" for name in sorted(proposals - covered))
+    blockers.extend(f"unknown ADR source: {name}" for name in sorted(covered - proposals))
+    return approved, counts, blockers
+
+
+def check_publication(app, files):
+    approved, _, blockers = inspect_publication(app, files)
+    require(not blockers, "\n".join(blockers))
     return approved
+
+
+def unaccepted_workers(state):
+    return [f"worker {name}: {worker['status']}" for name, worker in state.get("workers", {}).items()
+            if worker["status"] != "accepted"]
+
+
+def preflight(app, scratch, state):
+    blockers = unaccepted_workers(state)
+    if state["phase"] != "running":
+        blockers.append(f"run is {state['phase']}")
+    if "branch" in state and resolve(app)["branch"] != state["branch"]:
+        blockers.append("return to the original coordinator branch before updating this run")
+    counts = None
+    if state["phase"] != "complete":
+        try:
+            files = snapshot(scratch, state) if state.get("subgoals") else {}
+            _, counts, issues = inspect_publication(app, files)
+            blockers.extend(issues)
+        except (ValueError, OSError, subprocess.CalledProcessError) as error:
+            blockers.append(str(error))
+    return {"run": state["run"], "phase": state["phase"], "ready": not blockers,
+            "counts": counts, "blockers": blockers}
 
 
 def publish(app, scratch, files):
@@ -429,6 +474,7 @@ def parse(argv):
     parser.add_argument("checkout")
     parser.add_argument("run", type=identifier)
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("preflight", help="preview success and ADR blockers without changing the run")
     status = commands.add_parser("status")
     view = status.add_mutually_exclusive_group()
     view.add_argument("--since", type=int, metavar="CURSOR")
@@ -501,7 +547,7 @@ def require_lock_owner(root, embedded):
 def main(argv):
     under_lock = bool(argv and argv[0] == "--locked")
     args = parse(argv[1:] if under_lock else argv)
-    read_only = args.command in {"status", "guard"}
+    read_only = args.command in {"status", "guard", "preflight"}
     identity = resolve(args.checkout)
     path = memory_path(identity, args.run)
     app = Path(identity["application_root"])
@@ -536,6 +582,8 @@ def main(argv):
                 result["review"] = digest(result["reviewed_files"])
             if args.full and state.get("archived") and "publication_pending" in state:
                 result["publication_pending"] = state["publication_pending"]
+        elif args.command == "preflight":
+            result = preflight(app, scratch, state)
         elif args.command == "clean":
             result = {"phase": state["phase"]}
         else:
@@ -545,8 +593,7 @@ def main(argv):
             else:
                 result = transition(state, args)
             if args.command == "complete" and args.success:
-                require(not args.remaining and all(w["status"] == "accepted"
-                                                   for w in state["workers"].values()),
+                require(not args.remaining and not unaccepted_workers(state),
                         "success requires accepted work and no remaining items")
                 state["success"] = True
                 if state.get("subgoals"):
