@@ -89,6 +89,14 @@ At closure, read `result`, `verification`, and `remaining` together. A `complete
 
 The workflow supports explicit branch/worktree subgoal assignments. Agents load shared project vision and accepted decisions plus only their assigned subgoal context. `select-context.sh` selects work; `reconcile-subgoal.sh` records merge evidence under lock. Git ancestry can prove a normal merge; branch deletion is not proof and uncertain squash state remains `unknown`. Reconciliation preserves acceptance criteria and leaves completion decisions to the Mini-Loop review.
 
+To reconcile `api` in the `release` run, the coordinator runs the following from the primary checkout.
+
+```sh
+MLMS_ROLE=coordinator ./reconcile-subgoal.sh . api main --run release
+```
+
+The selector covers nested children within that run. Other runs can reuse `api`. Without `--run` the subgoal ID must be unique across runs. External memory uses the original three arguments.
+
 Use scoped commits for application and memory changes according to their respective permissions. No automatic push or merge occurs. A Git merge alone never completes a parent GOAL.
 
 ## Run checks

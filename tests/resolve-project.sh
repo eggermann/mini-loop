@@ -323,6 +323,52 @@ make_subgoal 004-squash feature/squash "$SQUASH_COMMIT"
 squash_result=$("$SCRIPT_DIR/reconcile-subgoal.sh" "$RECON_APP" 004-squash main)
 case "$squash_result" in *"merge_status=unknown"*) ;; *) fail "squash state falsely claimed certain: $squash_result" ;; esac
 
+if "$SCRIPT_DIR/reconcile-subgoal.sh" "$RECON_APP" 001-normal main --run release-a >/dev/null 2>&1; then
+  fail "external memory ignored an explicit run selector"
+fi
+
+# Embedded subgoal IDs are unique per run, including nested children.
+SCOPED_APP="$TMP_ROOT/run scope"
+mkdir "$SCOPED_APP"
+git -C "$SCOPED_APP" init -q
+git -C "$SCOPED_APP" -c user.name=Test -c user.email=test@example.invalid commit -qm base --allow-empty
+"$SCRIPT_DIR/init-project-memory.sh" "$SCOPED_APP" >/dev/null
+scoped_run() {
+  python3 "$SCRIPT_DIR/orchestrate.py" "$SCOPED_APP" "$@"
+}
+reconcile_api() {
+  "$SCRIPT_DIR/reconcile-subgoal.sh" "$SCOPED_APP" api HEAD "$@" >/dev/null
+}
+scoped_run release-a init "A" >/dev/null
+scoped_run release-a subgoal parent "$SCOPED_APP" Parent >/dev/null
+scoped_run release-a subgoal api "$SCOPED_APP" API --parent parent >/dev/null
+reconcile_api
+scoped_run release-a status --full > "$TMP_ROOT/review-a"
+git -C "$SCOPED_APP" worktree add -qb feature/b "$TMP_ROOT/second"
+scoped_run release-b init "B" >/dev/null
+scoped_run release-b subgoal api "$TMP_ROOT/second" API >/dev/null
+scoped_run release-b status --full > "$TMP_ROOT/review-b"
+cp -R "$SCOPED_APP/.mlms/memory-bank" "$TMP_ROOT/bank-before"
+ln -s release-a "$SCOPED_APP/.mlms.sup/alias"
+if reconcile_api 2>/dev/null; then fail "ambiguous run accepted"; fi
+for bad in missing ../release-b alias RELEASE-A ''; do
+  if reconcile_api --run "$bad" 2>/dev/null; then fail "unsafe or missing run accepted: $bad"; fi
+done
+diff -r "$TMP_ROOT/bank-before" "$SCOPED_APP/.mlms/memory-bank" || fail "invalid lookup changed shared evidence"
+reconcile_api --run release-a
+scoped_run release-a status --full | cmp - "$TMP_ROOT/review-a" || fail "explicit run changed inferred review"
+scoped_run release-b status --full | cmp - "$TMP_ROOT/review-b" || fail "reconciliation changed other run"
+reconcile_api --run release-b
+reconcile_api --run release-b
+scoped_run release-a status --full | cmp - "$TMP_ROOT/review-a" || fail "nested sibling review changed"
+grep -q '^## Git Reconciliation$' "$SCOPED_APP/.mlms.sup/release-b/api/subgoal.md" || fail "second run missing evidence"
+for log in progress sprintReview; do
+  for run_id in release-a release-b; do
+    count=$(grep -Fc "<!-- mlms-reconcile:$run_id:api:" "$SCOPED_APP/.mlms/memory-bank/$log.md")
+    [ "$count" = 1 ] || fail "wrong evidence count for $run_id in $log"
+  done
+done
+
 # Runtime labels share the same worker lifecycle and binding rules.
 orchestrate() {
   python3 "$SCRIPT_DIR/orchestrate.py" "$APP_ROOT" runtime-labels "$@"
