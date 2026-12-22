@@ -1,26 +1,40 @@
 #!/usr/bin/env sh
 set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
-if [ "${1:-}" != --unlocked ]; then
-  TARGET_DIR=${1:-.}
-  SUBGOAL_ID=${2:-}
-  TARGET_BRANCH=${3:-}
-  [ -n "$SUBGOAL_ID" ] && [ -n "$TARGET_BRANCH" ] || {
-    echo "usage: reconcile-subgoal.sh <app-checkout> <subgoal-id> <target-branch>" >&2
-    exit 2
-  }
-  exec "$SCRIPT_DIR/mlms-lock.sh" "$TARGET_DIR" -- "$SCRIPT_DIR/reconcile-subgoal.sh" --unlocked "$TARGET_DIR" "$SUBGOAL_ID" "$TARGET_BRANCH"
+usage() {
+  echo "usage: reconcile-subgoal.sh <app-checkout> <subgoal-id> <target-branch> [--run <run-id>]" >&2
+  exit 2
+}
+
+locked=false
+if [ "${1:-}" = --unlocked ]; then
+  locked=true
+  shift
 fi
-TARGET_DIR=${2:-.}
-SUBGOAL_ID=${3:-}
-TARGET_BRANCH=${4:-}
+[ "$#" -eq 3 ] || { [ "$#" -eq 5 ] && [ "$4" = --run ]; } || usage
+TARGET_DIR=$1
+SUBGOAL_ID=$2
+TARGET_BRANCH=$3
+[ -n "$TARGET_DIR" ] && [ -n "$TARGET_BRANCH" ] || usage
 case "$SUBGOAL_ID" in ''|*[!A-Za-z0-9._-]*|*..*) echo "reconcile-subgoal: unsafe subgoal ID" >&2; exit 2 ;; esac
+RUN_ID=
+if [ "$#" -eq 5 ]; then
+  RUN_ID=$5
+  case "$RUN_ID" in ''|[!A-Za-z0-9]*|*[!A-Za-z0-9_-]*) usage ;; esac
+  [ "${#RUN_ID}" -le 80 ] || usage
+fi
+if [ "$locked" = false ]; then
+  exec "$SCRIPT_DIR/mlms-lock.sh" "$TARGET_DIR" -- "$SCRIPT_DIR/reconcile-subgoal.sh" --unlocked "$@"
+fi
 RESOLVED=$("$SCRIPT_DIR/resolve-project.sh" "$TARGET_DIR" --require-lock "$PPID") || exit $?
 APPLICATION_ROOT=$(printf '%s\n' "$RESOLVED" | sed -n 's/^application_root=//p')
 MLMS_ROOT=$(printf '%s\n' "$RESOLVED" | sed -n 's/^mlms_root=//p')
 SUBGOAL_ROOT="$MLMS_ROOT/subgoals"
 if [ "$MLMS_ROOT" = "$APPLICATION_ROOT/.mlms" ]; then
   SUBGOAL_ROOT="$APPLICATION_ROOT/.mlms.sup"
+elif [ -n "$RUN_ID" ]; then
+  echo "reconcile-subgoal: --run requires in-repo memory" >&2
+  exit 2
 fi
 TARGET_COMMIT=$(git -C "$APPLICATION_ROOT" rev-parse --verify "$TARGET_BRANCH^{commit}" 2>/dev/null) || {
   echo "reconcile-subgoal: target branch/ref does not resolve locally: $TARGET_BRANCH" >&2
@@ -30,14 +44,25 @@ TARGET_COMMIT=$(git -C "$APPLICATION_ROOT" rev-parse --verify "$TARGET_BRANCH^{c
 SUBGOAL_FILE=
 FILE_LIST=$(mktemp "${TMPDIR:-/tmp}/mlms-subgoals.XXXXXX")
 trap 'rm -f "$FILE_LIST"' EXIT INT TERM
-if [ -d "$SUBGOAL_ROOT" ]; then
-  find "$SUBGOAL_ROOT" -type f -name subgoal.md -print | sort > "$FILE_LIST"
+if [ "$MLMS_ROOT" = "$APPLICATION_ROOT/.mlms" ]; then
+  # Compare exact directory names, even on case-insensitive filesystems.
+  for run_dir in "$SUBGOAL_ROOT"/*; do
+    [ -z "$RUN_ID" ] || [ "${run_dir##*/}" = "$RUN_ID" ] || continue
+    [ -d "$run_dir" ] && [ ! -L "$run_dir" ] || continue
+    find "$run_dir" -type f -name subgoal.md -print >> "$FILE_LIST"
+  done
+elif [ -d "$SUBGOAL_ROOT" ]; then
+  find "$SUBGOAL_ROOT" -type f -name subgoal.md -print > "$FILE_LIST"
 fi
 while IFS= read -r candidate; do
   candidate_context=${candidate%/subgoal.md}
   if [ "${candidate_context##*/}" = "$SUBGOAL_ID" ]; then
     [ -z "$SUBGOAL_FILE" ] || { echo "reconcile-subgoal: duplicate subgoal ID: $SUBGOAL_ID" >&2; exit 1; }
     SUBGOAL_FILE=$candidate
+    if [ "$MLMS_ROOT" = "$APPLICATION_ROOT/.mlms" ]; then
+      relative=${candidate_context#"$SUBGOAL_ROOT"/}
+      RUN_ID=${relative%%/*}
+    fi
   fi
 done < "$FILE_LIST"
 [ -n "$SUBGOAL_FILE" ] || { echo "reconcile-subgoal: subgoal not found: $SUBGOAL_ID" >&2; exit 1; }
@@ -109,7 +134,9 @@ else
 fi
 
 EVIDENCE_HASH=$(printf %s "$EVIDENCE" | cksum | awk '{print $1}')
-MARKER="<!-- mlms-reconcile:$SUBGOAL_ID:$TARGET_COMMIT:$STATUS:$EVIDENCE_HASH -->"
+# Infer the run for unambiguous calls so both forms deduplicate identically.
+EVIDENCE_ID="${RUN_ID:+$RUN_ID:}$SUBGOAL_ID"
+MARKER="<!-- mlms-reconcile:$EVIDENCE_ID:$TARGET_COMMIT:$STATUS:$EVIDENCE_HASH -->"
 TEMP_FILE="$SUBGOAL_FILE.tmp.$$"
 # Reuse the existing separator so an unchanged review keeps the same digest.
 awk '
@@ -146,8 +173,8 @@ $MARKER
 DOC
   fi
 }
-append_once "$MLMS_ROOT/memory-bank/progress.md" "Git Reconciliation $SUBGOAL_ID ($STATUS)"
-append_once "$CHILD_ROOT/memory-bank/progress.md" "Git Reconciliation $SUBGOAL_ID ($STATUS)"
-append_once "$MLMS_ROOT/memory-bank/sprintReview.md" "Git Reconciliation $SUBGOAL_ID ($STATUS)"
-append_once "$CHILD_ROOT/memory-bank/sprintReview.md" "Git Reconciliation $SUBGOAL_ID ($STATUS)"
+append_once "$MLMS_ROOT/memory-bank/progress.md" "Git Reconciliation $EVIDENCE_ID ($STATUS)"
+append_once "$CHILD_ROOT/memory-bank/progress.md" "Git Reconciliation $EVIDENCE_ID ($STATUS)"
+append_once "$MLMS_ROOT/memory-bank/sprintReview.md" "Git Reconciliation $EVIDENCE_ID ($STATUS)"
+append_once "$CHILD_ROOT/memory-bank/sprintReview.md" "Git Reconciliation $EVIDENCE_ID ($STATUS)"
 printf 'subgoal_id=%s\nmerge_status=%s\ntarget_commit=%s\nevidence=%s\nparent_goal_changed=false\n' "$SUBGOAL_ID" "$STATUS" "$TARGET_COMMIT" "$EVIDENCE"
