@@ -1,6 +1,6 @@
 # Mini-Loop orchestration
 
-This is the subgoal workflow within `auto`. The coordinator owns the parent GOAL, assignments, decisions, and integration review. Workers return proposals and checkpoint JSON through their assigned communication channel. Only the coordinator writes shared files and runs mutating commands, including `begin` and `report`. Prefix these commands with `MLMS_ROLE=coordinator` and target the primary checkout. Workers may call `status` and `guard` from linked worktrees. Never pass the coordinator environment to workers. Continue while verified progress is possible. Pause for a decision that changes scope, requires user authority, or resolves a blocker that the workers cannot handle safely.
+This is the subgoal workflow within `auto`. The coordinator owns the parent GOAL, assignments, decisions, and integration review. Workers return proposals and checkpoint JSON through their assigned communication channel. Only the coordinator writes shared files and runs mutating commands, including `begin` and `report`. Prefix these commands with `MLMS_ROLE=coordinator` and target the primary checkout. Workers may call `status`, `preflight` and `guard` from linked worktrees. Never pass the coordinator environment to workers. Continue while verified progress is possible. Pause for a decision that changes scope, requires user authority, or resolves a blocker that the workers cannot handle safely.
 
 - A **subgoal** describes the assigned work and its acceptance criteria. Its context lives in project memory.
 - A **worker ID** identifies a logical participant within the run. Its registry record tracks slice status and checkpoints for the assigned work.
@@ -36,6 +36,24 @@ Use one run for the parent goal. Open contexts for direct and delegated subgoals
 Review each `candidate` against its assignment, checks, and integration needs. The registry records worker claims, coordinator evidence, and acceptance decisions separately. It checks the text and transition preconditions. The coordinator checks the actual artifacts or results independently. If a required check failed or was not run, record that and use `rework <worker> <ticket> "<correction>"`. Otherwise, call `accept <worker> <ticket> "<independent review evidence>"` with the ticket you reviewed. After acceptance, record the verified result in the parent's `memory-bank/progress.md` under the shared lock, including worker ID, subgoal, and any outstanding integration. If interrupted between acceptance and the memory update, recover the checkpoint and review with `status --worker <id>` and finish the update. Accepted and cancelled records are archived in `archive/workers/` and still count toward the limit. Organize or archive actual sidebar chats only when authorized.
 
 `complete "<outcome>" --cursor <reviewed-cursor> --evidence "<coordinator evidence>" --remaining "<open items or none>"` closes a settled run and records its outcome. Use the cursor from the `status --full` snapshot you reviewed. If the run changed, review the new state and evidence before retrying. Claim goal success only after checking the integrated result against the parent criteria. If stopping without success, state that outcome and list unfinished work and verification gaps. If any worker was cancelled, `--remaining` is required. Keep the run open if work will resume. Use `status` to confirm closure after an interruption. Read `result`, `verification` (the coordinator's supplied text), and `remaining` together. Consult `archive/summary.md` after `status` reports `complete`. Use `clean` to archive already finished records from older runs. Follow the existing commit, merge, and push permissions.
+
+## Preview completion
+
+Run `python3 orchestrate.py <checkout> <run-id> preflight` to check readiness for `complete --success`. This reads the current run and proposals without taking a lock or changing any files. For example, an unassigned proposal can produce
+
+```json
+{
+  "run": "release",
+  "phase": "running",
+  "ready": false,
+  "counts": {"subgoals": 1, "completed_subgoals": 1, "proposals": 1, "consolidated": 0},
+  "blockers": ["missing ADR source: api/001-store.md"]
+}
+```
+
+A completed inspection exits zero even with blockers. Use `ready` to check the result. A missing run or invalid command exits nonzero. The preview checks the coordinator branch, run phase, worker acceptance, subgoal completion, proposal coverage and destination conflicts. For in-repo memory it also checks that Git ignores the runtime directories and tracks no runtime files. Counts refer to files in the current snapshot and are `null` after closure or when inspection fails.
+
+Readiness is advisory. Files may change during or after inspection. The coordinator must still review `status --full` and verify the outcome. Completion rechecks the cursor, review digest and publication conditions under lock.
 
 ## Subgoal contexts and decisions
 
