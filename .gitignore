@@ -1,0 +1,5 @@
+# Mini-Loop runtime state and temporary subgoal drafts
+/.mlms/orchestration/
+/.mlms/executions/
+/.mlms/.update-lock/
+/.mlms.sup/
