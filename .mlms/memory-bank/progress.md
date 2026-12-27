@@ -71,3 +71,7 @@ Both workers accepted independently. Verified the remote branch tips and the unc
 ## Verification and portable memory
 
 The coordinator integrated the setup and verification work in [51dd1b4](https://github.com/eggermann/mini-loop/commit/51dd1b4a7b0c612bc664ada5f7ac1ec811c914c0). The setup change protects local state in new clones once the ignore file is committed. The verification work binds tests and review evidence to the integrated checkout and assigned worktrees. Application and project-memory changes are separate commits.
+
+## Reliability follow-up for [PR #6](https://github.com/eggermann/mini-loop/pull/6)
+
+[d696919](https://github.com/eggermann/mini-loop/commit/d69691976409c997bd3cc9dfb1865cf5009bf547) prevents an overlapping retry from replacing an active check. Results can be recovered after lock contention. The coordinator verifies the exact commands, integrated worker tips and local review artifacts before declaring success. The [completion decision](../decisions/bind-goal-success-to-verified-source.md) links the [recovery procedure](../decisions/serialize-checks-and-recover-recorded-results.md).

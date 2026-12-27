@@ -32,3 +32,4 @@ The coordinator reviewed both proposals against their independent scopes. Keep [
 
 - [Version project memory and isolate drafts](../decisions/version-project-memory-and-isolate-drafts.md) records the storage decision implemented in [PR #1](https://github.com/eggermann/mini-loop/pull/1).
 - [Bind success to verified source](../decisions/bind-goal-success-to-verified-source.md) records the proposed completion requirements and caller responsibilities.
+- [Serialize checks and recover recorded results](../decisions/serialize-checks-and-recover-recorded-results.md) explains how overlapping attempts, pauses and interrupted writes affect review and completion.
