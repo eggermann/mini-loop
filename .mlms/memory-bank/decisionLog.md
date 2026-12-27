@@ -27,3 +27,8 @@ None.
 
 ## Ticket 2 decisions
 The coordinator reviewed both proposals against their independent scopes. Keep [run-specific evidence](../decisions/run-scoped-evidence.md) and [advisory preflight](../decisions/preflight.md) separate. The ADRs record the original review stage. Both changes were subsequently reviewed and merged. See the [final report](ticket-2.md).
+
+## Memory and verification
+
+- [Version project memory and isolate drafts](../decisions/version-project-memory-and-isolate-drafts.md) records the storage decision implemented in [PR #1](https://github.com/eggermann/mini-loop/pull/1).
+- [Bind success to verified source](../decisions/bind-goal-success-to-verified-source.md) records the proposed completion requirements and caller responsibilities.

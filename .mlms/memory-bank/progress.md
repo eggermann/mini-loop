@@ -67,3 +67,7 @@ The coordinator verified advisory readiness, non-mutation and locked revalidatio
 
 ## Pilot outcome
 Both workers accepted independently. Verified the remote branch tips and the unchanged main commit. No CI results. The pilot ended before integration. The final report includes the subsequent review and merges.
+
+## Verification and portable memory
+
+The coordinator integrated the setup and verification work in [51dd1b4](https://github.com/eggermann/mini-loop/commit/51dd1b4a7b0c612bc664ada5f7ac1ec811c914c0). The setup change protects local state in new clones once the ignore file is committed. The verification work binds tests and review evidence to the integrated checkout and assigned worktrees. Application and project-memory changes are separate commits.

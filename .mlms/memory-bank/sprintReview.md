@@ -38,3 +38,9 @@ Both changes passed independent CLI checks, combined shell integration and 22 Py
 
 ## Retrospective
 Use the actual implementation commit for reconciliation. The shared starting point alone suggested an integrated branch before implementation. Continue with a supervised experiment covering dependencies and worker interruption.
+
+## Verification on 51dd1b4
+
+The coordinator reviewed the combined changes and verified the installed command interface. All 35 Python tests and the shell suite passed. Both installers and the generated package produced identical files. A separate fixture delivered a rework message, refused a stale review and allowed closure after a correction and fresh evidence.
+
+The fixture used a local receiver and synthetic review profiles. It exercised the UI requirement without claiming a real product walkthrough. Before the next project trial, select the actual project commands and profiles, then connect the authorized caller channel. Keep the PR open for human review.
