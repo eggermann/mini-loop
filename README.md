@@ -55,7 +55,7 @@ Run once per clone from the primary application checkout, including after clonin
 MLMS_ROLE=coordinator /path/to/mini-loop/init-project-memory.sh .
 ```
 
-Initialization adds local runtime exclusions to Git's common `info/exclude` and preserves existing templates. Review and commit durable files with the application, using explicit paths. Keep the primary checkout on its coordinator branch while a run is active. Branch switches can change tracked memory. Avoid `git clean -x` during runs.
+Initialization appends missing runtime exclusions to the project `.gitignore` and to Git's local `info/exclude`. It preserves existing templates. Include the reviewed `.gitignore` in the application commit so fresh clones inherit the exclusions. Review warnings about hidden memory files before committing. Review and commit durable files with the application, using explicit paths. Keep the primary checkout on its coordinator branch while a run is active. Branch switches can change tracked memory. Avoid `git clean -x` during runs.
 
 ### Existing external memory
 
@@ -72,6 +72,12 @@ auto
 ```
 
 Modes: `auto` (default), `guided`, `review`, and `init`. `orchestrate` is an alias for `auto`. Autonomous work continues as long as there is a safe next step that can make verifiable progress. The coordinator manages subgoals when needed and pauses for decisions. There is no fixed five-round limit.
+
+### Verify the reviewed code
+
+Every implementation run requires executable tests and an explicit review. The caller supplies additional check names, review skills and any UI story at initialization. A linked assignment adds an integration check. Run the checks against the combined code, record each review against the source inspected and repeat verification after corrections. Missing, failed, skipped and stale results block success. See the [CLI example](skills/mini-loop-memory-scrum/references/orchestration.md#verify-the-integrated-goal).
+
+[DOT.dot](DOT.dot) is an optional plain-text caller prompt. Both installers copy it to `references/DOT.dot`. It illustrates how a caller chooses project-specific profiles. Mini-Loop has no built-in ticket listener or provider dependency. The caller can [receive notifications](skills/mini-loop-memory-scrum/references/orchestration.md#return-messages-to-the-caller) for questions, rework, blockers and closure.
 
 ### Coordinate subgoals across workers
 
@@ -103,5 +109,5 @@ Use scoped commits for application and memory changes according to their respect
 
 ```sh
 sh tests/resolve-project.sh
-python3 tests/test_orchestrate.py
+python3 -B -m unittest discover -s tests
 ```

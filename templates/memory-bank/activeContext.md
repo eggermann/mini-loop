@@ -9,18 +9,13 @@
 Loop: 1
 Phase: Planning
 
-## Execution
-
-MLMS Root: <resolved MLMS root>
-Execution ID: <stable execution ID>
-
 ## Current Focus
 
 Initialize project brief and memory bank for first Mini-Loop.
 
 ## Assumptions
 
-- Project memory is independent from application branch history.
+- Durable project memory follows the application branch by default. Keep machine paths and execution identifiers in local runtime state.
 - Auto-push and auto-merge are disabled.
 
 ## Risks / Unknowns

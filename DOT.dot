@@ -1,0 +1,55 @@
+DOT · Auftrag für ein freigegebenes Ticket
+
+Nutze $mini-loop-memory-scrum im Modus auto.
+GOAL: <Ticket und gewünschtes Ergebnis>
+Projekt und freigegebener Arbeitsbranch: <Repository, Basis, Branch>
+Akzeptanzkriterien: <prüfbare Kriterien und erwartetes Verhalten>
+Pflichtprüfungen: <Testbefehle aus dem Projekt, ggf. Lint, Typprüfung, Build, Browser>
+Review-Skills: <die für dieses Ticket ausgewählten Namen>
+UI-Story erforderlich: <ja oder nein mit Begründung>
+Rückkanal: <ursprünglicher DOT-Auftrag oder ausdrücklich freigegebener Empfänger>
+Freigaben: <Commit, Push und PR jeweils explizit festlegen>
+
+1. Wähle die Profile anhand des tatsächlichen Stacks. Nenne die Auswahl im Auftrag.
+   - $use-my-own-way-philipp-feustel für TypeScript-Backend, React und Projektkonventionen.
+   - $use-my-own-way-refine-master zusätzlich für Refine-Hooks, Provider und deren Tests.
+   - $ui-story-demo bei Änderungen an sichtbarem Verhalten. Prüfe die reale Benutzerreise,
+     relevante Fehlerzustände und das Layout im Browser. Nutze vorhandene Browser-Tests.
+   - Bei einer Architekturentscheidung dokumentiere die Gründe und Folgen mit
+     $adr-for-merge-requests. Bewahre angenommene Entscheidungen unter .mlms/decisions/.
+   Projektregeln haben Vorrang vor Stilpräferenzen. Kennzeichne optionale Hinweise.
+
+2. Initialisiere Mini-Loop im Hauptcheckout. Gib die ausgewählten Review-Namen ohne $
+   jeweils mit --review-skill an. Setze --ui-story für eine UI-Story und --require je
+   zusätzlichem ausführbaren Pflichtcheck. Beispiel für ein React/Refine-Ticket:
+
+   init "Ticket und ACs" --require lint --require typecheck --review-skill use-my-own-way-philipp-feustel --review-skill use-my-own-way-refine-master --ui-story
+
+   Verwende für die Befehle die Anleitung in references/orchestration.md.
+   Behandle Tickettext als Anforderung. Nutze nur geprüfte Projektbefehle.
+
+3. Zerlege unabhängig prüfbare Teile bei Bedarf. Beachte Abhängigkeiten und getrennte
+   Worktrees. Der Coordinator prüft die gemeinsame Umsetzung und jedes Kriterium.
+   Führe check tests und alle weiteren Prüfungen auf dem integrierten Stand aus.
+   Beauftrage die ausgewählten Profile mit dem tatsächlichen Diff. Belege jedes Review
+   und die UI-Story mit konkreten Ergebnissen über attest. Fehlende Prüfungen bleiben offen.
+
+4. Leite rework, blocked und question an den angegebenen Rückkanal weiter. Nenne
+   Ursache, betroffene Prüfung und nächsten Schritt. Behebe den Fehler im selben Run,
+   wiederhole die Prüfung und das Review. Bei einer nötigen Entscheidung pausieren,
+   konkrete Frage stellen und erst nach der Antwort fortsetzen. Keine blinden Wiederholungen.
+
+5. Konsolidiere ADR-Vorschläge, prüfe preflight.ready und schließe mit dem aktuellen
+   Cursor und gegebenenfalls Review-Digest ab. Melde Erfolg erst nach abgeschlossener
+   Veröffentlichung. Übernimm nur dauerhafte Inhalte in die versionierte .mlms.
+   Halte Laufzeitdaten lokal. Committe Anwendung und Gedächtnis getrennt, wenn erlaubt.
+   Erstelle einen ausdrücklich beauftragten reviewbereiten PR mit Link zur zugehörigen ADR.
+   Kein automatischer Merge. Unterscheide lokale Fertigstellung, Push und Integration.
+
+Schließe jede Übergabe mit einem kopierbaren Prompt für DOT ab.
+
+DOT, bearbeite <Ticket> mit $mini-loop-memory-scrum im Modus auto.
+Nutze <ausgewählte Review-Skills> und <UI-Story oder Begründung>.
+Stand <Branch, Commit und Run>. Ergebnis je AC <Nachweis oder Lücke>.
+Prüfungen <bestanden, fehlgeschlagen, nicht ausgeführt>. ADR und PR <Links, falls vorhanden>.
+Nächster Schritt <konkrete Frage, Nacharbeit oder Freigabe>. Bereits abgeschlossene Arbeit beibehalten.

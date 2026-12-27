@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -105,7 +106,8 @@ def open_subgoal(app, scratch, state, args):
     safe(target / "decisions").mkdir(parents=True, exist_ok=True)
     if not record_path.exists():
         write_atomic(record_path, record)
-    contexts[args.id] = {"folder": str(folder), "goal": args.goal}
+    contexts[args.id] = {"folder": str(folder), "goal": args.goal,
+                         "worktree": assignment["worktree_root"]}
     return {"context_root": str(target), "subgoal_id": args.id}
 
 
@@ -128,6 +130,171 @@ def snapshot(scratch, state):
 
 def digest(files):
     return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+
+
+def prepare_checks(state, app, scratch):
+    # Upgrade open runs in memory. The next locked write persists the new fields.
+    checks = state.setdefault("checks", required_checks())
+    for context in state.get("subgoals", {}).values():
+        if "worktree" not in context:
+            folder = safe(scratch / context["folder"])
+            require(scratch in folder.parents, "invalid subgoal path")
+            record = safe(folder / "subgoal.md").read_text(encoding="utf-8")
+            match = re.search(r"^- Worktree: (.+)$", record, re.MULTILINE)
+            require(match and Path(match[1]).is_absolute(), "missing legacy worktree assignment")
+            context["worktree"] = match[1]
+        if context["worktree"] != str(app):
+            checks.setdefault("integration", {"kind": "command", "status": "not-run"})
+
+
+def source_digest(app, state):
+    """Pin the integrated checkout and assigned worktrees, including uncommitted edits."""
+    result = hashlib.sha256()
+
+    def add(value):
+        result.update(len(value).to_bytes(8, "big"))
+        result.update(value)
+
+    roots = {app}
+    for context in state.get("subgoals", {}).values():
+        roots.add(Path(context["worktree"]))
+    for root in sorted(roots):
+        git = ["git", "-C", root]
+        if root != app:
+            identity = resolve(root)
+            require(identity["application_root"] == str(app) and identity["worktree_root"] == str(root),
+                    "assigned worktree no longer belongs to this checkout")
+        head = subprocess.run([*git, "rev-parse", "--verify", "--quiet", "HEAD"], stdout=subprocess.PIPE)
+        require(head.returncode in (0, 1), "cannot resolve source commit")
+        add(head.stdout or b"unborn")
+        require(not subprocess.check_output([*git, "ls-files", "--unmerged", "-z"]),
+                "resolve Git conflicts before verification")
+        scope = ["--", ".", ":(exclude).mlms", ":(exclude).mlms.sup"]
+        index = subprocess.check_output([*git, "ls-files", "-z", "--stage", *scope])
+        add(index)
+        names = subprocess.check_output([*git, "ls-files", "-z", "--cached", "--others",
+                                         "--exclude-standard", *scope])
+        for name in names.split(b"\0")[:-1]:
+            add(name)
+            path = root / os.fsdecode(name)
+            require(path.parent.resolve() == path.parent, "source parent is a symlink")
+            try:
+                mode = path.lstat().st_mode
+            except FileNotFoundError:
+                add(b"deleted")
+                continue
+            add(str(mode).encode())
+            if stat.S_ISLNK(mode):
+                add(os.fsencode(os.readlink(path)))
+            elif stat.S_ISREG(mode):
+                content = hashlib.sha256()
+                with path.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        content.update(chunk)
+                add(content.digest())
+            elif stat.S_ISDIR(mode):
+                # Never silently accept a dirty or uninitialized gitlink.
+                nested = ["git", "-C", path]
+                require((path / ".git").exists() and not subprocess.check_output(
+                    [*nested, "--no-optional-locks", "status", "--porcelain", "--ignore-submodules=none"]),
+                    f"check nested repository before review: {path}")
+                add(subprocess.check_output([*nested, "rev-parse", "HEAD"]))
+            else:
+                raise ValueError(f"unsupported source file: {path}")
+    return result.hexdigest()
+
+
+def required_checks(commands=(), reviews=(), ui=False):
+    checks = {}
+    for kind, names in (("command", ["tests", *commands]), ("review", ["review", *reviews])):
+        for name in names:
+            reserved = name == "ui-story" or (kind == "review" and name == "integration")
+            require(name not in checks and not reserved, f"duplicate or reserved check: {name}")
+            checks[name] = {"kind": kind, "status": "not-run"}
+    if ui:
+        checks["ui-story"] = {"kind": "review", "status": "not-run"}
+    return checks
+
+
+def checked_results(state, source):
+    checks = {}
+    for name, entry in state["checks"].items():
+        if entry["status"] == "passed" and entry["source"] != source:
+            entry = {**entry, "status": "stale"}
+        checks[name] = entry
+    return checks
+
+
+def verification_blockers(state, source):
+    return [f"check {name}: {entry['status']}" for name, entry in checked_results(state, source).items()
+            if entry["status"] != "passed"]
+
+
+def invalidate_checks(state):
+    for entry in state["checks"].values():
+        if entry["status"] == "passed":
+            entry["status"] = "stale"
+
+
+def record_check(app, state, args):
+    require(state["phase"] == "running", "verification requires an active run")
+    checks = state["checks"]
+    entry = checks.get(args.name)
+    require(entry is not None, f"unknown check: {args.name}")
+    source = source_digest(app, state)
+    revision = state["revision"]
+    if args.command == "attest":
+        require(entry["kind"] == "review", "run executable checks with check")
+        require(args.cursor == revision and args.source == source, "review is stale, refresh status --full")
+        entry.update(status=args.outcome, evidence=args.evidence, source=source, at=timestamp())
+    else:
+        require(entry["kind"] == "command", "record review evidence with attest")
+        require(args.argv, "provide a test executable and arguments after --")
+        finished = json.load(sys.stdin)
+        if not finished:
+            # Persist a non-passing state before releasing the lock to execute the command.
+            entry.clear()
+            entry.update(kind="command", status="running", source=source, attempt=revision + 1,
+                         executable=Path(args.argv[0]).name, command_digest=digest(args.argv))
+            return {"attempt": revision + 1}
+        require(entry.get("attempt") == finished["attempt"] and entry["status"] == "running",
+                "check superseded, inspect status before retrying")
+        entry["exit_code"] = finished["exit_code"]
+        entry["at"] = timestamp()
+        if entry["source"] != source or revision != finished["attempt"]:
+            entry["status"] = "stale"
+        else:
+            entry["status"] = "passed" if entry["exit_code"] == 0 else "failed"
+    if entry["status"] != "passed":
+        # A correction starts a new iteration. Earlier green results cannot close it.
+        invalidate_checks(state)
+    return {"check": args.name, **entry}
+
+
+def notice(state, event, message):
+    item = {"run": state["run"], "cursor": state["revision"], "event": event, "message": message}
+    if event == "success":
+        item["source"] = state.get("source")
+    state.setdefault("notifications", []).append(item)
+    return item
+
+
+def send_notice(item):
+    # Optional caller-owned transport. Never execute repository or ticket configuration.
+    receiver = os.environ.get("MLMS_NOTIFY")
+    if not receiver:
+        return
+    try:
+        require(os.path.isabs(receiver), "MLMS_NOTIFY requires an absolute executable path")
+        subprocess.run([receiver], input=json.dumps(item), text=True, timeout=10, check=True,
+                       stdout=subprocess.DEVNULL, env=child_env())
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        print(f"notification delivery failed: {error}. Recover from status --full.", file=sys.stderr)
+
+
+def child_env():
+    return {k: v for k, v in os.environ.items()
+            if k not in {"MLMS_ROLE", "MLMS_LOCKED_ROOT", "MLMS_NOTIFY"}}
 
 
 def inspect_publication(app, files):
@@ -212,6 +379,7 @@ def preflight(app, scratch, state):
             files = snapshot(scratch, state) if state.get("subgoals") else {}
             _, counts, issues = inspect_publication(app, files)
             blockers.extend(issues)
+            blockers.extend(verification_blockers(state, source_digest(app, state)))
         except (ValueError, OSError, subprocess.CalledProcessError) as error:
             blockers.append(str(error))
     return {"run": state["run"], "phase": state["phase"], "ready": not blockers,
@@ -314,7 +482,7 @@ def archive_terminal_work(path, state):
     write_atomic(archive / "summary.md", "\n".join(lines) + "\n")
     # Keep the run ID, cursor and participant count available without loading its archive.
     keep = ("run", "goal", "phase", "epoch", "revision", "result", "verification", "remaining",
-            "branch", "success", "publication_pending", "review")
+            "branch", "success", "publication_pending", "review", "notifications", "source")
     return {**{key: state[key] for key in keep if key in state}, "archived": True,
             "chats_counted": 1 + len(state["workers"])}
 
@@ -338,6 +506,11 @@ def status_view(path, state, args):
             return details[args.worker]
         return {**counts, **state, "cursor": revision, "workers": details}
 
+    if state.get("notifications"):
+        counts["notifications"] = [item for item in state["notifications"]
+                                   if args.since is None or item["cursor"] > args.since]
+        if args.since is None:
+            counts["notifications"] = counts["notifications"][-1:]
     if args.since is not None:
         require(0 <= args.since <= revision, "cursor is outside this run's revision range")
         if state.get("archived") and args.since < revision:
@@ -485,7 +658,20 @@ def parse(argv):
     view.add_argument("--full", action="store_true")
     view.add_argument("--worker", type=identifier)
     commands.add_parser("clean", help="archive finished work in existing runs")
-    commands.add_parser("init").add_argument("goal", type=nonempty)
+    init = commands.add_parser("init")
+    init.add_argument("goal", type=nonempty)
+    init.add_argument("--require", action="append", default=[], type=identifier)
+    init.add_argument("--review-skill", action="append", default=[], type=identifier)
+    init.add_argument("--ui-story", action="store_true")
+    check = commands.add_parser("check", help="execute one required check against the current source")
+    check.add_argument("name", type=identifier)
+    check.add_argument("argv", nargs=argparse.REMAINDER)
+    attest = commands.add_parser("attest", help="record a manual review of a specific snapshot")
+    attest.add_argument("name", type=identifier)
+    attest.add_argument("outcome", choices=("passed", "failed", "not-run"))
+    attest.add_argument("evidence", type=nonempty)
+    attest.add_argument("--cursor", type=int, required=True)
+    attest.add_argument("--source", required=True)
     pause = commands.add_parser("pause")
     pause.add_argument("epoch", type=int)
     pause.add_argument("question", type=nonempty)
@@ -524,17 +710,37 @@ def parse(argv):
     return parser.parse_args(argv)
 
 
-def run_with_lock(args, argv):
-    # Buffer and validate a report before acquiring the shared lock.
-    payload = json.dumps(read_checkpoint()) if args.command == "report" else None
+def run_with_lock(args, argv, app=None):
+    # Only a short state transition may be retried. Never rerun a test on lock contention.
+    payload = json.dumps(read_checkpoint()) if args.command == "report" else ""
     command = [str(SCRIPTS / "mlms-lock.sh"), args.checkout, "--", sys.executable,
                str(Path(__file__).resolve()), "--locked", *argv]
-    for delay in (*LOCK_RETRY_DELAYS, None):
-        result = subprocess.run(command, input=payload, text=True, stderr=subprocess.PIPE)
-        if result.returncode != 75 or delay is None:
-            sys.stderr.write(result.stderr)
-            return result.returncode
-        time.sleep(delay)
+
+    def locked(data):
+        for delay in (*LOCK_RETRY_DELAYS, None):
+            result = subprocess.run(command, input=data, text=True, capture_output=True)
+            if result.returncode != 75 or delay is None:
+                sys.stderr.write(result.stderr)
+                return result
+            time.sleep(delay)
+
+    result = locked("{}" if args.command == "check" else payload)
+    if args.command == "check" and result.returncode == 0:
+        attempt = json.loads(result.stdout)
+        try:
+            # The approved argv comes directly from the caller. Never run stored text.
+            code = subprocess.run(args.argv, cwd=app, env=child_env(), stdin=subprocess.DEVNULL,
+                                  stdout=sys.stderr, timeout=1800).returncode
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print(f"check could not finish: {error}", file=sys.stderr)
+            code = None
+        result = locked(json.dumps({**attempt, "exit_code": code}))
+    if result.stdout:
+        sys.stdout.write(result.stdout)
+        item = json.loads(result.stdout).get("notification")
+        if item:
+            send_notice(item)
+    return result.returncode
 
 
 def require_lock_owner(root, embedded):
@@ -560,14 +766,16 @@ def main(argv):
     if under_lock:
         require_lock_owner(path.parents[2], embedded)
     if not under_lock and not read_only:
-        return run_with_lock(args, argv)
+        return run_with_lock(args, argv, app)
 
+    failed_check = False
     if args.command == "init":
         if embedded:
             require(identity["branch"] != "DETACHED", "use a named coordinator branch")
         require(not path.exists(), "run already exists; resume it via status")
         state = {"run": args.run, "goal": args.goal, "phase": "running", "epoch": 1, "revision": 0,
-                 "workers": {}, "decisions": []}
+                 "workers": {}, "decisions": [],
+                 "checks": required_checks(args.require, args.review_skill, args.ui_story)}
         if embedded:
             require(not scratch.exists() and not scratch.is_symlink(), "existing subgoal context")
             state["branch"] = identity["branch"]
@@ -579,8 +787,19 @@ def main(argv):
         if not read_only and "branch" in state:
             require(embedded and identity["branch"] == state["branch"],
                     "return to the original coordinator branch before updating this run")
+        # Active older runs must also verify before success. Never reopen archived runs.
+        if state["phase"] != "complete":
+            prepare_checks(state, app, scratch)
         if args.command == "status":
             result = status_view(path, state, args)
+            if args.full and state["phase"] != "complete":
+                try:
+                    result["source"] = source_digest(app, state)
+                except (ValueError, OSError, subprocess.CalledProcessError) as error:
+                    result.update(source=None, source_error=str(error))
+                result["checks"] = checked_results(state, result["source"])
+            if args.full and state.get("archived"):
+                result.update(notifications=state.get("notifications", []), revision=state["revision"])
             if args.full and state.get("subgoals") and not state.get("archived"):
                 result["reviewed_files"] = snapshot(scratch, state)
                 result["review"] = digest(result["reviewed_files"])
@@ -591,29 +810,52 @@ def main(argv):
         elif args.command == "clean":
             result = {"phase": state["phase"]}
         else:
-            if args.command == "subgoal":
+            if args.command in ("check", "attest"):
+                result = record_check(app, state, args)
+                failed_check = "status" in result and result["status"] != "passed"
+            elif args.command == "subgoal":
                 require(embedded, "temporary contexts require in-repo memory")
                 result = open_subgoal(app, scratch, state, args)
             else:
                 result = transition(state, args)
+            if args.command in {"rework", "begin", "subgoal"}:
+                invalidate_checks(state)
             if args.command == "complete" and args.success:
                 require(not args.remaining and not unaccepted_workers(state),
                         "success requires accepted work and no remaining items")
+                state["source"] = source_digest(app, state)
+                blockers = verification_blockers(state, state["source"])
+                require(not blockers, "\n".join(blockers))
                 state["success"] = True
                 if state.get("subgoals"):
                     files = snapshot(scratch, state)
                     require(args.review == digest(files), "review the current subgoals with status --full")
                     check_publication(app, files)
                     state.update(publication_pending=True, reviewed_files=files, review=args.review)
-            if not read_only:
-                state["revision"] = state.get("revision", 0) + 1
-                if hasattr(args, "worker"):
-                    worker = state["workers"][args.worker]
-                    worker["revision"] = state["revision"]
-                    fields = ("status", "ticket", "revision")
-                    result = {"worker": args.worker, **{key: worker[key] for key in fields}}
+            state["revision"] = state.get("revision", 0) + 1
+            if hasattr(args, "worker"):
+                worker = state["workers"][args.worker]
+                worker["revision"] = state["revision"]
+                fields = ("status", "ticket", "revision")
+                result = {"worker": args.worker, **{key: worker[key] for key in fields}}
 
     if not read_only:
+        if failed_check:
+            reason = result.get("evidence") or (
+                f"Exit code {result['exit_code']}." if result.get("exit_code") is not None
+                else "Command could not finish.")
+            message = f"{args.name} {result['status']}. {reason} Start another iteration and repeat checks."
+            result["notification"] = notice(state, "rework", message)
+        elif args.command == "pause":
+            result["notification"] = notice(state, "question", args.question)
+        elif args.command == "rework":
+            result["notification"] = notice(state, "rework", args.evidence)
+        elif args.command == "report" and args.outcome == "blocked":
+            reason = state["workers"][args.worker]["checkpoints"][-1]["blocker"]
+            result["notification"] = notice(state, "blocked", f"{args.worker}: {reason}")
+        elif args.command == "complete" and not state.get("publication_pending"):
+            event = "success" if args.success else "stopped"
+            result["notification"] = notice(state, event, args.result)
         state = archive_terminal_work(path, state)
         save(path, state)
         if state.get("publication_pending"):
@@ -624,10 +866,13 @@ def main(argv):
                     "invalid publication state")
             publish(app, scratch, archive["reviewed_files"])
             state["publication_pending"] = False
+            # Readers may have observed the pending revision before publication.
+            state["revision"] += 1
+            result["notification"] = notice(state, "success", state["result"])
             save(path, state)
             result["publication_pending"] = False
     print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
-    return 0
+    return 1 if failed_check else 0
 
 
 if __name__ == "__main__":

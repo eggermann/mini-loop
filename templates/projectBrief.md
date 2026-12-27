@@ -37,7 +37,8 @@
 ## Definition of Done
 
 - The requested behavior is implemented.
-- Relevant tests or checks pass.
+- Required checks and assigned reviews pass on the final integrated code.
+- UI changes have a verified user journey.
 - The memory bank is updated.
 - Review notes are captured.
 - Retrospective notes are captured.
