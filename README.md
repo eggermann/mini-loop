@@ -75,7 +75,7 @@ Modes: `auto` (default), `guided`, `review`, and `init`. `orchestrate` is an ali
 
 ### Verify the reviewed code
 
-Every implementation run requires executable tests and an explicit review. The caller supplies additional check names, review skills and any UI story at initialization. A linked assignment adds an integration check. Run the checks against the combined code, record each review against the source inspected and repeat verification after corrections. Missing, failed, skipped and stale results block success. See the [CLI example](skills/mini-loop-memory-scrum/references/orchestration.md#verify-the-integrated-goal).
+Every implementation run requires executable tests and an explicit review. The caller supplies additional check names, review skills and any UI story at initialization. Use `init --commands` to pin approved arguments before execution. A linked assignment requires clean worker commits integrated into the coordinator branch. Run checks sequentially. Use `recover-check` to settle an interrupted attempt before retrying. Save a source-bound report per review and a PNG for the UI journey. Repeat verification after corrections. Missing, failed, skipped and stale results block success. See the [CLI example](skills/mini-loop-memory-scrum/references/orchestration.md#verify-the-integrated-goal).
 
 [DOT.dot](DOT.dot) is an optional plain-text caller prompt. Both installers copy it to `references/DOT.dot`. It illustrates how a caller chooses project-specific profiles. Mini-Loop has no built-in ticket listener or provider dependency. The caller can [receive notifications](skills/mini-loop-memory-scrum/references/orchestration.md#return-messages-to-the-caller) for questions, rework, blockers and closure.
 

@@ -73,6 +73,11 @@ class OrchestrationTest(unittest.TestCase):
         self.call("check", "tests", "--", sys.executable, "-B", "-c",
                   "from pathlib import Path; assert Path('.mlms/projectBrief.md').is_file()")
         current = self.call("status", "--full")
+        evidence = self.memory / "orchestration/run/evidence"
+        evidence.mkdir(exist_ok=True)
+        (evidence / "review.json").write_text(json.dumps({
+            "run": "run", "name": "review", "outcome": "passed", "source": current["source"],
+            "cursor": current["cursor"], "observations": [{"criterion": "brief", "observed": "present"}]}))
         self.call("attest", "review", "passed", "Reviewed integration fixture",
                   "--source", current["source"], "--cursor", current["cursor"])
 

@@ -44,24 +44,31 @@ Use this workflow for every `auto` implementation, including direct work without
 - `tests` always requires an actual command with exit code zero. Use a focused executable acceptance check when no test suite exists. If verification is unavailable, keep the goal open.
 - `review` always requires an explicit independent assessment of the integrated diff against every AC, project style and regressions.
 - Repeat `--require NAME` for other executable checks and `--review-skill NAME` for each caller-selected review profile. Pass names without a leading dollar sign. Load the named skills and apply their relevant rules. Project requirements and conventions take precedence over optional preferences.
-- For user-visible changes declare `--ui-story`. Record actual browser observations, case coverage, screenshots or a journey report under `ui-story`. Use a test environment. Add an executable check for the project's browser suite when available. A missing environment or profile leaves its review open.
-- A linked subgoal adds an executable `integration` check. Keep assigned worktrees available. Assemble the candidate in the primary checkout on the assigned branch. Run the integration suite against that combined result. A green test of an unchanged base branch says nothing about the candidate.
+- For user-visible changes declare `--ui-story`. Save both a journey report and a PNG screenshot under `ui-story`. Record the cases covered and actual browser observations. Use a test environment. Add an executable check for the project's browser suite when available. A missing environment or profile leaves its review open.
+- A linked subgoal adds an executable `integration` check. Keep every linked checkout on its assigned branch, with all source changes committed and no untracked source. Its HEAD must be an ancestor of the primary HEAD before the check, at preview and at completion. Integrate on the coordinator branch within the caller's permissions. If integration is unavailable, pause. A squash or cherry-pick alone cannot establish this ancestry. Inspect the effective diff and test the combined behavior even when ancestry is valid.
 
-For example, substitute the project's real commands and evidence. In a source checkout define the following helper. For an installation point it at `bin/orchestrate.py`.
+For a planned run, prepare a local JSON file outside the checkout. Include exactly the approved argument arrays for `tests` and all `--require` names. For linked work include `--require integration` and its command up front. Check names must be unique ignoring case.
+
+```json
+{"tests":["npm","test"],"lint":["npm","run","lint"]}
+```
+
+Use the project's actual commands. In a source checkout define the following helper. For an installation point it at `bin/orchestrate.py`.
 
 ```sh
 ml() { MLMS_ROLE=coordinator python3 orchestrate.py . release "$@"; }
-ml init "Verify the release" --require lint --review-skill project-style --ui-story
+ml init "Verify the release" --commands /path/to/approved.json --require lint --review-skill project-style --ui-story
 # Implement, settle workers, integrate, then run commands one at a time.
 ml check tests -- npm test
 ml check lint -- npm run lint
-# For a linked subgoal also run ml check integration -- <integration command>.
 ml status --full
-# Read source and cursor BEFORE each review. Use the values from the snapshot reviewed.
+# Inspect the snapshot and write the profile report described below.
 ml attest project-style passed "Reviewed changed hooks and provider types" --source "$source" --cursor "$cursor"
 ml status --full
-ml attest ui-story passed "Journey report in docs/review-stories/search.md" --source "$source" --cursor "$cursor"
+# Refresh source and cursor. Exercise the journey and save the UI report and screenshot.
+ml attest ui-story passed "Search and empty state verified" --source "$source" --cursor "$cursor"
 ml status --full
+# Refresh again and write the coordinator review.
 ml attest review passed "ACs 1–3 covered by search tests and browser replay" --source "$source" --cursor "$cursor"
 ml preflight
 ml status --full
@@ -69,7 +76,31 @@ ml status --full
 ml complete "Verified release" --success --cursor "$cursor" --evidence "$integration_checks"
 ```
 
-`check` runs explicit arguments in the primary checkout, outside the state lock, without a shell or coordinator role. Test output goes to stderr. The JSON result goes to stdout. The limit is 30 minutes per command. An interrupted attempt remains non-passing. Confirm the process has stopped before repeating it. Use `attest NAME failed "finding"` or `attest NAME not-run "reason"` with the same source and cursor flags for unsuccessful reviews. Only review checks accept attestations. A command's exit code cannot establish that the correct tests ran. The coordinator must inspect output and review evidence.
+### Review evidence
+
+Before **each** passing `attest`, the coordinator obtains an actual review and saves its UTF-8 JSON report under `<mlms-root>/orchestration/<run>/evidence/<name>.json`. Create the directory as needed. Use the exact check name, including `review` for the overall assessment. Use the run, source and integer cursor from the snapshot inspected. For example, `evidence/project-style.json` could contain
+
+```json
+{
+  "run": "release", "name": "project-style", "outcome": "passed",
+  "source": "<source digest from status --full>", "cursor": 4,
+  "observations": [{"criterion": "Typed provider boundary", "observed": "Search hook uses the project response type"}]
+}
+```
+
+For `ui-story.json`, include steps and visible outcomes in the observations. Save the actual browser screenshot alongside it as `ui-story.png` and include its lowercase SHA-256 hex digest in the JSON field `screenshot_sha256`. Keep private data out of captures. Mini-Loop checks the report fields, the basic PNG format and artifact hashes. Missing or edited evidence blocks success, including after a green preview. These checks cannot authenticate reviewers or establish coverage. The coordinator must inspect the artifacts and verify that the named skills and journey were used.
+
+For an unsuccessful review use `attest NAME failed "finding"` or `attest NAME not-run "reason"` with the same source and cursor flags. No passing report is needed. Older open runs with text-only reviews need fresh attestations.
+
+### Command identity and recovery
+
+`check` runs explicit arguments in the primary checkout, outside the state lock, without a shell or coordinator role. Only the argument digest is pinned from `--commands`. The plan never launches anything. For compatibility, without a plan each check binds its first invocation, even on failure. Reuse the exact arguments on retries. Agree on a new run if a command must change. Inspect the actual output and environment. An exit code alone cannot prove coverage.
+
+Test output goes to stderr and JSON goes to stdout. The limit is 30 minutes per command. Only one command may run at a time in a run. While it is active, other checks, attestations and closure are blocked. A pause allows settlement. A nonzero exit remains a failure. A zero exit after a concurrent revision or source change becomes stale.
+
+1. After a lost reply or exit 75, inspect `status --full` first. If the named check is still running, use its exact `attempt` number. Once the lock is free, `recover-check NAME ATTEMPT` records the saved exit code without rerunning the command. A recovered failure returns 1 with its rework message.
+2. Without a saved result, wait for the command. If the CLI died, verify that the wrapper, test process and any descendants stopped. Only then use `recover-check NAME ATTEMPT --interrupted "verified stop evidence"`. This rejects a live owner or a pending result and records a failure. It never kills processes.
+3. Check `status --since <cursor>` for missed messages and repeat verification after corrections.
 
 A failed or skipped review, failed command, drift during a check or worker rework invalidates previous passes. A failed check returns exit 1 **after** saving its result and emitting a rework message. In auto mode, relay it, inspect the failure, correct it in the same run and repeat all checks and reviews. If a worker is still a candidate, assign `rework` before the next slice. A blocked run waits for a concrete decision. Never substitute a weaker command or claim success on an omitted check.
 

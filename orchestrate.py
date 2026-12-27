@@ -77,6 +77,8 @@ def open_subgoal(app, scratch, state, args):
     require(args.id.casefold() not in {key.casefold() for key in contexts}, "duplicate subgoal ID")
     assignment = resolve(args.worktree)
     require(assignment["application_root"] == str(app), "worktree belongs to another repository")
+    if assignment["worktree_root"] != str(app) and state.get("planned_commands"):
+        require("integration" in state["checks"], "declare integration in the approved command plan first")
     folder = Path(args.id)
     parent = state["goal"]
     if args.parent:
@@ -107,7 +109,7 @@ def open_subgoal(app, scratch, state, args):
     if not record_path.exists():
         write_atomic(record_path, record)
     contexts[args.id] = {"folder": str(folder), "goal": args.goal,
-                         "worktree": assignment["worktree_root"]}
+                         "worktree": assignment["worktree_root"], "branch": assignment["branch"]}
     return {"context_root": str(target), "subgoal_id": args.id}
 
 
@@ -136,18 +138,21 @@ def prepare_checks(state, app, scratch):
     # Upgrade open runs in memory. The next locked write persists the new fields.
     checks = state.setdefault("checks", required_checks())
     for context in state.get("subgoals", {}).values():
-        if "worktree" not in context:
+        if "worktree" not in context or "branch" not in context:
             folder = safe(scratch / context["folder"])
             require(scratch in folder.parents, "invalid subgoal path")
             record = safe(folder / "subgoal.md").read_text(encoding="utf-8")
             match = re.search(r"^- Worktree: (.+)$", record, re.MULTILINE)
             require(match and Path(match[1]).is_absolute(), "missing legacy worktree assignment")
-            context["worktree"] = match[1]
+            require(context.setdefault("worktree", match[1]) == match[1], "worktree assignment changed")
+            branch = re.search(r"^- Branch: (.+)$", record, re.MULTILINE)
+            require(branch, "missing legacy branch assignment")
+            context.setdefault("branch", branch[1])
         if context["worktree"] != str(app):
             checks.setdefault("integration", {"kind": "command", "status": "not-run"})
 
 
-def source_digest(app, state):
+def source_digest(app, state, *, integrated=False):
     """Pin the integrated checkout and assigned worktrees, including uncommitted edits."""
     result = hashlib.sha256()
 
@@ -162,6 +167,7 @@ def source_digest(app, state):
         git = ["git", "-C", root]
         if root != app:
             identity = resolve(root)
+            add(os.fsencode(identity["branch"]))
             require(identity["application_root"] == str(app) and identity["worktree_root"] == str(root),
                     "assigned worktree no longer belongs to this checkout")
         head = subprocess.run([*git, "rev-parse", "--verify", "--quiet", "HEAD"], stdout=subprocess.PIPE)
@@ -170,6 +176,17 @@ def source_digest(app, state):
         require(not subprocess.check_output([*git, "ls-files", "--unmerged", "-z"]),
                 "resolve Git conflicts before verification")
         scope = ["--", ".", ":(exclude).mlms", ":(exclude).mlms.sup"]
+        if integrated and root != app:
+            # Tests run in the primary checkout. Hashing both trees alone proves no integration.
+            require(all(context["branch"] == identity["branch"]
+                        for context in state["subgoals"].values() if context["worktree"] == str(root)),
+                    f"return to the assigned worker branch: {root}")
+            dirty = subprocess.check_output([*git, "--no-optional-locks", "status", "--porcelain",
+                                             "--untracked-files=all", "--ignore-submodules=none", *scope])
+            require(not dirty, f"uncommitted worker changes: {root}")
+            require(head.stdout and subprocess.run(
+                ["git", "-C", app, "merge-base", "--is-ancestor", head.stdout.strip(), "HEAD"]
+            ).returncode == 0, f"worker commit is not integrated in the primary checkout: {root}")
         index = subprocess.check_output([*git, "ls-files", "-z", "--stage", *scope])
         add(index)
         names = subprocess.check_output([*git, "ls-files", "-z", "--cached", "--others",
@@ -206,28 +223,82 @@ def source_digest(app, state):
 
 def required_checks(commands=(), reviews=(), ui=False):
     checks = {}
+    seen = set()
     for kind, names in (("command", ["tests", *commands]), ("review", ["review", *reviews])):
         for name in names:
-            reserved = name == "ui-story" or (kind == "review" and name == "integration")
-            require(name not in checks and not reserved, f"duplicate or reserved check: {name}")
+            key = name.casefold()
+            if key == "integration":
+                require(kind == "command" and name == key, f"reserved check: {name}")
+            require(key not in seen and key != "ui-story", f"duplicate or reserved check: {name}")
+            seen.add(key)
             checks[name] = {"kind": kind, "status": "not-run"}
     if ui:
         checks["ui-story"] = {"kind": "review", "status": "not-run"}
     return checks
 
 
-def checked_results(state, source):
+def bind_commands(checks, plan):
+    """Store only the approved argument digests. Never execute a plan file."""
+    commands = json.loads(plan.read_text(encoding="utf-8"))
+    names = {name for name, entry in checks.items() if entry["kind"] == "command"}
+    require(isinstance(commands, dict) and set(commands) == names,
+            "command plan must cover exactly the declared executable checks")
+    for name, argv in commands.items():
+        require(isinstance(argv, list) and argv and all(isinstance(arg, str) and "\0" not in arg
+                                                       for arg in argv) and argv[0].strip(),
+                f"expected a nonempty argument array for {name}")
+        checks[name]["command_digest"] = digest(argv)
+
+
+def review_proof(path, name, source, cursor):
+    """Validate a caller's local report against the snapshot it describes."""
+    evidence = path.parent / "evidence"
+    report = safe(evidence / f"{name}.json")
+    require(report.is_file(), f"missing review report: {report}")
+    data = report.read_bytes()
+    proof = json.loads(data)
+    expected = {"run": path.parent.name, "name": name, "source": source,
+                "cursor": cursor, "outcome": "passed"}
+    require(isinstance(proof, dict) and type(proof.get("cursor")) is int
+            and all(proof.get(k) == v for k, v in expected.items()),
+            "review report does not match this run, check, outcome or snapshot")
+    cases = proof.get("observations")
+    require(isinstance(cases, list) and cases and all(
+        isinstance(case, dict) and all(isinstance(case.get(k), str) and case[k].strip()
+                                       for k in ("criterion", "observed")) for case in cases),
+        "review report requires concrete criteria and observations")
+    hashes = {"report": hashlib.sha256(data).hexdigest()}
+    if name == "ui-story":
+        screenshot = safe(evidence / "ui-story.png")
+        require(screenshot.is_file(), "missing browser screenshot")
+        image = screenshot.read_bytes()
+        require(image.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR") and b"IDAT" in image
+                and image.endswith(b"IEND\xaeB\x60\x82"), "expected a PNG screenshot")
+        hashes["screenshot"] = hashlib.sha256(image).hexdigest()
+        require(proof.get("screenshot_sha256") == hashes["screenshot"],
+                "browser report does not match screenshot")
+    return hashes
+
+
+def checked_results(state, source, path):
     checks = {}
     for name, entry in state["checks"].items():
-        if entry["status"] == "passed" and entry["source"] != source:
-            entry = {**entry, "status": "stale"}
+        if entry["status"] == "passed":
+            current = entry["source"] == source
+            if current and entry["kind"] == "review":
+                try:
+                    current = entry.get("proof") == review_proof(path, name, source, entry.get("cursor"))
+                except (OSError, ValueError):
+                    current = False
+            if not current:
+                entry = {**entry, "status": "stale"}
         checks[name] = entry
     return checks
 
 
-def verification_blockers(state, source):
-    return [f"check {name}: {entry['status']}" for name, entry in checked_results(state, source).items()
-            if entry["status"] != "passed"]
+def verification_blockers(state, source, path):
+    return [f"check {name}: {entry['status']}"
+            for name, entry in checked_results(state, source, path).items() if entry["status"] != "passed"]
 
 
 def invalidate_checks(state):
@@ -236,37 +307,80 @@ def invalidate_checks(state):
             entry["status"] = "stale"
 
 
-def record_check(app, state, args):
-    require(state["phase"] == "running", "verification requires an active run")
-    checks = state["checks"]
-    entry = checks.get(args.name)
-    require(entry is not None, f"unknown check: {args.name}")
-    source = source_digest(app, state)
-    revision = state["revision"]
-    if args.command == "attest":
-        require(entry["kind"] == "review", "run executable checks with check")
-        require(args.cursor == revision and args.source == source, "review is stale, refresh status --full")
-        entry.update(status=args.outcome, evidence=args.evidence, source=source, at=timestamp())
+def active_check(state):
+    return any(entry["status"] == "running" for entry in state["checks"].values())
+
+
+def receipt_path(path, attempt):
+    return safe(path.parent / f"attempt-{attempt}.json")
+
+
+def settle_check(app, path, state, name, entry, attempt, interrupted=None):
+    require(entry["status"] == "running" and entry.get("attempt") == attempt,
+            "no matching running attempt, inspect status --full")
+    receipt = receipt_path(path, attempt)
+    if interrupted:
+        require(not receipt.exists(), "recover the recorded result without --interrupted")
+        if entry.get("owner_pid"):
+            try:
+                os.kill(entry["owner_pid"], 0)
+            except ProcessLookupError:
+                pass
+            else:
+                raise ValueError("check owner is still running")
+        entry.update(status="failed", exit_code=None, evidence=interrupted)
     else:
-        require(entry["kind"] == "command", "record review evidence with attest")
-        require(args.argv, "provide a test executable and arguments after --")
-        finished = json.load(sys.stdin)
-        if not finished:
-            # Persist a non-passing state before releasing the lock to execute the command.
+        require(receipt.is_file(), "no result yet, verify the check stopped before using --interrupted")
+        result = read_state(receipt)
+        require(isinstance(result, dict) and result.get("run") == state["run"]
+                and result.get("name") == name and result.get("attempt") == attempt
+                and result.get("command_digest") == entry["command_digest"]
+                and "exit_code" in result and (result["exit_code"] is None or type(result["exit_code"]) is int),
+                "check result does not match the active attempt")
+        entry.update(status="failed", exit_code=result["exit_code"])
+        # Preserve a real failure even during pause or when the source cannot be inspected.
+        if entry["exit_code"] == 0:
+            entry["status"] = "stale"
+            if state["phase"] == "running" and state["revision"] == attempt:
+                try:
+                    if entry["source"] == source_digest(app, state, integrated=name == "integration"):
+                        entry["status"] = "passed"
+                except (ValueError, OSError, subprocess.CalledProcessError) as error:
+                    entry["evidence"] = str(error)
+    entry.pop("owner_pid", None)
+    entry["at"] = timestamp()
+
+
+def record_check(app, path, state, args):
+    require(state["phase"] != "complete", "this run is complete")
+    entry = state["checks"].get(args.name)
+    require(entry is not None, f"unknown check: {args.name}")
+    revision = state["revision"]
+    if args.command == "recover-check":
+        settle_check(app, path, state, args.name, entry, args.attempt, args.interrupted)
+    else:
+        require(state["phase"] == "running", "verification requires an active run")
+        require(not active_check(state), "a check is already running, inspect status --full")
+        source = source_digest(app, state, integrated=args.name == "integration")
+        if args.command == "check":
+            require(entry["kind"] == "command", "record review evidence with attest")
+            require(args.argv, "provide a test executable and arguments after --")
+            command_digest = digest(args.argv)
+            require(entry.get("command_digest", command_digest) == command_digest,
+                    "check command differs from the approved arguments for this run")
             entry.clear()
             entry.update(kind="command", status="running", source=source, attempt=revision + 1,
-                         executable=Path(args.argv[0]).name, command_digest=digest(args.argv))
-            return {"attempt": revision + 1}
-        require(entry.get("attempt") == finished["attempt"] and entry["status"] == "running",
-                "check superseded, inspect status before retrying")
-        entry["exit_code"] = finished["exit_code"]
-        entry["at"] = timestamp()
-        if entry["source"] != source or revision != finished["attempt"]:
-            entry["status"] = "stale"
-        else:
-            entry["status"] = "passed" if entry["exit_code"] == 0 else "failed"
+                         owner_pid=json.load(sys.stdin)["owner_pid"],
+                         executable=Path(args.argv[0]).name, command_digest=command_digest)
+            return {"attempt": revision + 1, "command_digest": command_digest}
+        require(entry["kind"] == "review", "run executable checks with check")
+        require(args.cursor == revision and args.source == source, "review is stale, refresh status --full")
+        entry.clear()
+        entry.update(kind="review", status=args.outcome, evidence=args.evidence,
+                     source=source, cursor=revision, at=timestamp())
+        if args.outcome == "passed":
+            entry["proof"] = review_proof(path, args.name, source, revision)
     if entry["status"] != "passed":
-        # A correction starts a new iteration. Earlier green results cannot close it.
         invalidate_checks(state)
     return {"check": args.name, **entry}
 
@@ -363,7 +477,7 @@ def unaccepted_workers(state):
             if worker["status"] != "accepted"]
 
 
-def preflight(app, scratch, state):
+def preflight(app, scratch, state, path):
     blockers = unaccepted_workers(state)
     if state["phase"] != "running":
         blockers.append(f"run is {state['phase']}")
@@ -379,7 +493,7 @@ def preflight(app, scratch, state):
             files = snapshot(scratch, state) if state.get("subgoals") else {}
             _, counts, issues = inspect_publication(app, files)
             blockers.extend(issues)
-            blockers.extend(verification_blockers(state, source_digest(app, state)))
+            blockers.extend(verification_blockers(state, source_digest(app, state, integrated=True), path))
         except (ValueError, OSError, subprocess.CalledProcessError) as error:
             blockers.append(str(error))
     return {"run": state["run"], "phase": state["phase"], "ready": not blockers,
@@ -586,6 +700,7 @@ def transition(state, args):
 
     if command == "complete":
         require(state["phase"] == "running", "resolve the pause first")
+        require(not active_check(state), "settle the running check before completing the run")
         require(args.cursor == state.get("revision", 0), "run changed since completion was reviewed")
         require(all(record["status"] in FINISHED for record in workers.values()),
                 "settle all workers before completing the run")
@@ -663,6 +778,11 @@ def parse(argv):
     init.add_argument("--require", action="append", default=[], type=identifier)
     init.add_argument("--review-skill", action="append", default=[], type=identifier)
     init.add_argument("--ui-story", action="store_true")
+    init.add_argument("--commands", type=Path, help="JSON mapping from executable checks to approved argv")
+    recover = commands.add_parser("recover-check", help="settle an unfinished check without executing it again")
+    recover.add_argument("name", type=identifier)
+    recover.add_argument("attempt", type=int)
+    recover.add_argument("--interrupted", type=nonempty, help="evidence of a verified stop without a result")
     check = commands.add_parser("check", help="execute one required check against the current source")
     check.add_argument("name", type=identifier)
     check.add_argument("argv", nargs=argparse.REMAINDER)
@@ -710,13 +830,14 @@ def parse(argv):
     return parser.parse_args(argv)
 
 
-def run_with_lock(args, argv, app=None):
+def run_with_lock(args, argv, app=None, path=None):
     # Only a short state transition may be retried. Never rerun a test on lock contention.
     payload = json.dumps(read_checkpoint()) if args.command == "report" else ""
-    command = [str(SCRIPTS / "mlms-lock.sh"), args.checkout, "--", sys.executable,
-               str(Path(__file__).resolve()), "--locked", *argv]
+    launcher = [str(SCRIPTS / "mlms-lock.sh"), args.checkout, "--", sys.executable,
+                str(Path(__file__).resolve()), "--locked"]
 
-    def locked(data):
+    def locked(arguments, data):
+        command = [*launcher, *arguments]
         for delay in (*LOCK_RETRY_DELAYS, None):
             result = subprocess.run(command, input=data, text=True, capture_output=True)
             if result.returncode != 75 or delay is None:
@@ -724,7 +845,9 @@ def run_with_lock(args, argv, app=None):
                 return result
             time.sleep(delay)
 
-    result = locked("{}" if args.command == "check" else payload)
+    if args.command == "check":
+        payload = json.dumps({"owner_pid": os.getpid()})
+    result = locked(argv, payload)
     if args.command == "check" and result.returncode == 0:
         attempt = json.loads(result.stdout)
         try:
@@ -734,7 +857,12 @@ def run_with_lock(args, argv, app=None):
         except (OSError, subprocess.TimeoutExpired) as error:
             print(f"check could not finish: {error}", file=sys.stderr)
             code = None
-        result = locked(json.dumps({**attempt, "exit_code": code}))
+        # This private receipt survives exit 75 and crashes before the locked state write.
+        number = attempt["attempt"]
+        save(receipt_path(path, number), {**attempt, "run": args.run, "name": args.name, "exit_code": code})
+        result = locked([args.checkout, args.run, "recover-check", args.name, str(number)], "")
+        if not result.stdout:
+            print(f"Inspect status --full and retry recover-check {args.name} {number}", file=sys.stderr)
     if result.stdout:
         sys.stdout.write(result.stdout)
         item = json.loads(result.stdout).get("notification")
@@ -766,7 +894,7 @@ def main(argv):
     if under_lock:
         require_lock_owner(path.parents[2], embedded)
     if not under_lock and not read_only:
-        return run_with_lock(args, argv, app)
+        return run_with_lock(args, argv, app, path)
 
     failed_check = False
     if args.command == "init":
@@ -776,6 +904,9 @@ def main(argv):
         state = {"run": args.run, "goal": args.goal, "phase": "running", "epoch": 1, "revision": 0,
                  "workers": {}, "decisions": [],
                  "checks": required_checks(args.require, args.review_skill, args.ui_story)}
+        if args.commands:
+            bind_commands(state["checks"], args.commands)
+            state["planned_commands"] = True
         if embedded:
             require(not scratch.exists() and not scratch.is_symlink(), "existing subgoal context")
             state["branch"] = identity["branch"]
@@ -797,7 +928,7 @@ def main(argv):
                     result["source"] = source_digest(app, state)
                 except (ValueError, OSError, subprocess.CalledProcessError) as error:
                     result.update(source=None, source_error=str(error))
-                result["checks"] = checked_results(state, result["source"])
+                result["checks"] = checked_results(state, result["source"], path)
             if args.full and state.get("archived"):
                 result.update(notifications=state.get("notifications", []), revision=state["revision"])
             if args.full and state.get("subgoals") and not state.get("archived"):
@@ -806,12 +937,12 @@ def main(argv):
             if args.full and state.get("archived") and "publication_pending" in state:
                 result["publication_pending"] = state["publication_pending"]
         elif args.command == "preflight":
-            result = preflight(app, scratch, state)
+            result = preflight(app, scratch, state, path)
         elif args.command == "clean":
             result = {"phase": state["phase"]}
         else:
-            if args.command in ("check", "attest"):
-                result = record_check(app, state, args)
+            if args.command in ("check", "attest", "recover-check"):
+                result = record_check(app, path, state, args)
                 failed_check = "status" in result and result["status"] != "passed"
             elif args.command == "subgoal":
                 require(embedded, "temporary contexts require in-repo memory")
@@ -823,8 +954,8 @@ def main(argv):
             if args.command == "complete" and args.success:
                 require(not args.remaining and not unaccepted_workers(state),
                         "success requires accepted work and no remaining items")
-                state["source"] = source_digest(app, state)
-                blockers = verification_blockers(state, state["source"])
+                state["source"] = source_digest(app, state, integrated=True)
+                blockers = verification_blockers(state, state["source"], path)
                 require(not blockers, "\n".join(blockers))
                 state["success"] = True
                 if state.get("subgoals"):
@@ -858,6 +989,11 @@ def main(argv):
             result["notification"] = notice(state, event, args.result)
         state = archive_terminal_work(path, state)
         save(path, state)
+        if args.command == "recover-check" and not args.interrupted:
+            try:
+                receipt_path(path, args.attempt).unlink(missing_ok=True)
+            except OSError as error:
+                print(f"check recorded, receipt cleanup failed: {error}", file=sys.stderr)
         if state.get("publication_pending"):
             archive = read_state(path.parent / "archive" / "run.json")
             require(embedded and state.get("success") and state["phase"] == "complete"

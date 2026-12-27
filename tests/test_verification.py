@@ -1,5 +1,7 @@
 """Exercise the verification contract through the same CLI the coordinator uses."""
 
+import base64
+import hashlib
 import json
 import os
 import subprocess
@@ -26,7 +28,10 @@ class VerificationTest(unittest.TestCase):
                        capture_output=True, check=True)
         self.code = self.app / "app.py"
         self.code.write_text("result = 1\n")
-        (self.app / "check.py").write_text("from app import result\nassert result == 1\n")
+        (self.app / "check.py").write_text(
+            "from pathlib import Path\nfrom app import result\n"
+            "if Path('../modify').exists(): Path('extra').write_text('unexpected change')\n"
+            "assert result == 1 and not Path('../fail').exists()\n")
         self.git("add", "app.py", "check.py", ".gitignore")
         self.git("commit", "-qm", "base")
 
@@ -48,10 +53,33 @@ class VerificationTest(unittest.TestCase):
     def run_tests(self, expected=0):
         return self.call("check", "tests", "--", sys.executable, "-B", "check.py", expected=expected)
 
+    def proof(self, name, current):
+        evidence = self.app / ".mlms/orchestration/run/evidence"
+        evidence.mkdir(exist_ok=True)
+        report = {"run": "run", "name": name, "source": current["source"], "cursor": current["cursor"],
+                  "outcome": "passed", "observations": [{"criterion": "result", "observed": "1"}]}
+        if name == "ui-story":
+            image = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+                                     "+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+            (evidence / "ui-story.png").write_bytes(image)
+            report["screenshot_sha256"] = hashlib.sha256(image).hexdigest()
+        path = evidence / f"{name}.json"
+        path.write_text(json.dumps(report))
+        return path
+
     def attest(self, name, result="passed", **kwargs):
         current = self.snapshot()
+        if result == "passed":
+            self.proof(name, current)
         return self.call("attest", name, result, "Reviewed the example", "--source",
                          current["source"], "--cursor", current["cursor"], **kwargs)
+
+    def failing_tests(self):
+        flag = self.app.parent / "fail"
+        flag.touch()
+        result = self.run_tests(expected=1)
+        flag.unlink()
+        return result
 
     def finish(self, ready):
         self.assertEqual(self.call("preflight")["ready"], ready)
@@ -64,8 +92,9 @@ class VerificationTest(unittest.TestCase):
 
     def test_changes_during_checks_and_worker_rework_require_new_evidence(self):
         self.call("init", "Example")
-        changed = self.call("check", "tests", "--", sys.executable, "-c",
-                            "open('extra', 'w').write('unexpected change')", expected=1)
+        (self.app.parent / "modify").touch()
+        changed = self.run_tests(expected=1)
+        (self.app.parent / "modify").unlink()
         self.assertEqual(changed["status"], "stale")
         self.assertEqual(changed["notification"]["event"], "rework")
         self.call("reserve", "worker", "Example")
@@ -113,7 +142,7 @@ class VerificationTest(unittest.TestCase):
         self.call("init", "Example")
         question = self.call("pause", 1, "Which locale?")
         self.call("resume", 1, "German")
-        failure = self.call("check", "tests", "--", sys.executable, "-c", "exit(2)", expected=1)
+        failure = self.failing_tests()
         self.run_tests()
         self.attest("review")
         self.finish(True)
@@ -162,14 +191,14 @@ class VerificationTest(unittest.TestCase):
         self.attest("ui-story")
         self.finish(True)
         self.assertTrue(self.snapshot()["success"])
+        self.call("recover-check", "tests", 1, expected=1)
 
     def test_failed_rerun_revokes_pass_and_reports_rework(self):
         self.call("init", "Example")
         self.run_tests()
         self.attest("review")
         self.assertTrue(self.call("preflight")["ready"])
-        result = self.call("check", "tests", "--", sys.executable, "-c", "raise SystemExit(3)",
-                           expected=1)
+        result = self.failing_tests()
         self.assertTrue(result["notification"])
         self.assertEqual(self.snapshot()["checks"]["tests"]["status"], "failed")
         self.finish(False)
@@ -225,6 +254,255 @@ class VerificationTest(unittest.TestCase):
         self.code.write_text("result = 2\n")
         self.call(*args, current["cursor"], expected=1)
         self.assertEqual(self.snapshot()["checks"]["review"]["status"], "not-run")
+
+    def exercise_live_check(self, during_check):
+        import time
+
+        self.call("init", "Example")
+        # Gates live outside the source tree. Every attempt uses the same command.
+        gates = self.app.parent
+        script = gates / "check.py"
+        script.write_text(
+            "import time\n"
+            "from pathlib import Path\n"
+            "root = Path(__file__).parent\n"
+            "if (root / 'hold').exists():\n"
+            "    if (root / 'started').exists():\n"
+            "        (root / 'duplicate').touch()\n"
+            "        raise SystemExit(0)\n"
+            "    (root / 'started').touch()\n"
+            "    deadline = time.monotonic() + 45\n"
+            "    while not (root / 'release').exists():\n"
+            "        if time.monotonic() >= deadline: raise SystemExit(99)\n"
+            "        time.sleep(0.02)\n"
+            "    raise SystemExit(3)\n")
+        args = ("check", "tests", "--", sys.executable, "-B", str(script))
+        self.call(*args)
+        self.attest("review")
+        (gates / "hold").touch()
+        with subprocess.Popen([sys.executable, ROOT / "orchestrate.py", self.app, "run", *args],
+                              env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True) as process:
+            try:
+                deadline = time.monotonic() + 15
+                while not (gates / "started").exists():
+                    if process.poll() is not None or time.monotonic() >= deadline:
+                        self.fail("Check did not reach the gate")
+                    time.sleep(0.02)
+                self.assertEqual(self.snapshot()["checks"]["tests"]["status"], "running")
+                during_check(args)
+            finally:
+                (gates / "release").touch()
+                try:
+                    out, err = process.communicate(timeout=15)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.communicate(timeout=15)
+                    raise
+        self.assertEqual(process.returncode, 1, (out, err))
+        (gates / "hold").unlink()
+        return args
+
+    def test_duplicate_check_cannot_replace_running_attempt(self):
+        def race(args):
+            before = self.snapshot()
+            attempt = before["checks"]["tests"]["attempt"]
+            self.call("recover-check", "tests", attempt, "--interrupted", "premature", expected=1)
+            self.call(*args, expected=1)
+            self.assertFalse((self.app.parent / "duplicate").exists())
+            self.assertEqual(self.snapshot(), before)
+            self.finish(False)
+
+        self.exercise_live_check(race)
+        self.assertEqual(self.snapshot()["checks"]["tests"]["exit_code"], 3)
+
+    def test_failure_during_pause_requires_new_checks_and_review(self):
+        args = self.exercise_live_check(lambda _: self.call("pause", 1, "Which locale?"))
+        paused = self.snapshot()
+        self.assertEqual(paused["phase"], "paused")
+        self.assertEqual([item["event"] for item in paused["notifications"]], ["question", "rework"])
+        self.assertEqual(paused["checks"]["tests"]["exit_code"], 3)
+        self.assertEqual(paused["checks"]["review"]["status"], "stale")
+        self.call("resume", 1, "German")
+        self.finish(False)
+        self.call(*args)
+        self.finish(False)
+        self.attest("review")
+        self.finish(True)
+
+
+    def completed_assignment(self):
+        self.call("init", "Example")
+        sibling = self.app.parent / "linked"
+        self.git("worktree", "add", "-qb", "feature", sibling)
+        folder = Path(self.call("subgoal", "ui", sibling, "Review UI")["context_root"])
+        record = folder / "subgoal.md"
+        record.write_text(record.read_text().replace("## Status\nactive", "## Status\ncompleted"))
+        return sibling
+
+    def test_green_primary_cannot_cover_missing_worker_changes(self):
+        sibling = self.completed_assignment()
+        check = ("check", "integration", "--", sys.executable, "-B", "check.py")
+        extra = sibling / "new module.py"
+        extra.write_text("result = 1\n")
+        self.call(*check, expected=1)
+        self.git("-C", sibling, "add", extra)
+        self.call(*check, expected=1)
+        self.git("-C", sibling, "commit", "-qm", "worker output")
+        self.call(*check, expected=1)
+        self.run_tests()
+        self.attest("review")
+        # An older coordinator could record a green integration check on the untouched base.
+        path = self.app / ".mlms/orchestration/run/run.json"
+        state = json.loads(path.read_text())
+        state["checks"]["integration"] = state["checks"]["tests"]
+        path.write_text(json.dumps(state))
+        self.finish(False)
+        self.git("merge", "--ff-only", "feature")
+        self.run_tests()
+        self.call(*check)
+        self.attest("review")
+        self.finish(True)
+
+    def test_integration_rejects_dirty_or_swapped_assignment(self):
+        sibling = self.completed_assignment()
+        check = ("check", "integration", "--", sys.executable, "-B", "check.py")
+        worker = sibling / "app.py"
+        worker.write_text("result = 1  # worker change\n")
+        self.call(*check, expected=1)
+        self.git("-C", sibling, "commit", "-qam", "worker output")
+        self.git("-C", sibling, "switch", "--detach", "HEAD^")
+        self.call(*check, expected=1)
+        self.git("-C", sibling, "switch", "feature")
+        self.git("merge", "--ff-only", "feature")
+        switched = self.call("check", "integration", "--", "git", "-C", sibling,
+                             "switch", "--detach", "HEAD", expected=1)
+        self.assertEqual(switched["status"], "stale")
+        self.git("-C", sibling, "switch", "feature")
+        self.call(*check, expected=1)  # A stale attempt still pins its command.
+        self.finish(False)
+
+    def test_approved_arguments_cannot_be_replaced_before_or_after_failure(self):
+        plan = self.app.parent / "approved.json"
+        plan.write_text(json.dumps({"tests": [sys.executable, "-B", "check.py"]}))
+        self.call("init", "Example", "--commands", plan, "--require", "lint", expected=1)
+        self.call("init", "Example", "--review-skill", "Review", expected=1)
+        self.call("init", "Example", "--commands", plan)
+        plan.unlink()
+        sibling = self.app.parent / "linked"
+        self.git("worktree", "add", "-qb", "feature", sibling)
+        self.call("subgoal", "ui", sibling, "Needs integration plan", expected=1)
+        self.assertFalse((self.app / ".mlms.sup").exists())
+        smoke = ("check", "tests", "--", sys.executable, "-c", "open('../smoke','w').close()")
+        self.call(*smoke, expected=1)
+        self.failing_tests()
+        before = self.snapshot()
+        self.call(*smoke, expected=1)
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse((self.app.parent / "smoke").exists())
+        self.finish(False)
+        self.run_tests()
+        self.attest("review")
+        self.finish(True)
+
+    def test_failed_first_invocation_pins_arguments_without_plan(self):
+        self.call("init", "Example")
+        self.failing_tests()
+        self.call("check", "tests", "--", sys.executable, "--version", expected=1)
+        self.assertEqual(self.snapshot()["checks"]["tests"]["status"], "failed")
+
+    def test_missing_wrong_or_modified_evidence_blocks_completion(self):
+        self.call("init", "Example", "--review-skill", "profile", "--ui-story")
+        self.run_tests()
+        for name in ("review", "profile", "ui-story"):
+            current = self.snapshot()
+            attest = ("attest", name, "passed", "ok", "--source", current["source"],
+                      "--cursor", current["cursor"])
+            self.call(*attest, expected=1)
+            report = self.proof(name, current)
+            original = json.loads(report.read_text())
+            for field, invalid in (("name", "different"), ("source", "old"), ("cursor", 0),
+                                   ("run", "another"), ("outcome", "failed"), ("observations", [])):
+                report.write_text(json.dumps({**original, field: invalid}))
+                self.call(*attest, expected=1)
+            report.write_text(json.dumps(original))
+            if name == "ui-story":
+                shot = report.with_suffix(".png")
+                png = shot.read_bytes()
+                shot.unlink()
+                self.call(*attest, expected=1)
+                shot.write_bytes(b"no image")
+                self.call(*attest, expected=1)
+                shot.write_bytes(png)
+            self.call(*attest)
+        self.assertTrue(self.call("preflight")["ready"])
+        shot.unlink()
+        self.finish(False)
+        shot.write_bytes(png)
+        report.with_name("profile.json").write_text("{}")
+        self.assertEqual(self.snapshot()["checks"]["profile"]["status"], "stale")
+        self.finish(False)
+        self.attest("profile")
+        self.finish(True)
+
+    def test_busy_lock_keeps_failure_and_delivers_rework_once_on_recovery(self):
+        self.call("init", "Example")
+        self.attest("review")
+        args = ("check", "tests", "--", sys.executable, "-c",
+                "from pathlib import Path; Path('.mlms/.update-lock').mkdir(); "
+                "Path('../launched').open('a').write('x'); raise SystemExit(7)")
+        self.call(*args, expected=75)
+        pending = self.snapshot()["checks"]["tests"]
+        self.assertEqual(pending["status"], "running")
+        (self.app / ".mlms/.update-lock").rmdir()
+        self.call(*args, expected=1)
+        self.finish(False)
+        recover = ("recover-check", "tests", pending["attempt"])
+        self.call(*recover, "--interrupted", "do not discard a result", expected=1)
+        self.call("recover-check", "tests", pending["attempt"] + 1, expected=1)
+        result = self.call(*recover, expected=1)
+        self.assertEqual(result["exit_code"], 7)
+        self.assertEqual(result["notification"]["event"], "rework")
+        self.call(*recover, expected=1)
+        self.assertEqual((self.app.parent / "launched").read_text(), "x")
+        self.assertEqual(len(self.call("status", "--since", pending["attempt"])["notifications"]), 1)
+        self.assertEqual(self.snapshot()["checks"]["review"]["status"], "stale")
+
+    def test_pending_success_cannot_pass_after_a_pause(self):
+        self.call("init", "Example")
+        self.attest("review")
+        self.call("check", "tests", "--", sys.executable, "-c",
+                  "from pathlib import Path; Path('.mlms/.update-lock').mkdir()", expected=75)
+        (self.app / ".mlms/.update-lock").rmdir()
+        attempt = self.snapshot()["checks"]["tests"]["attempt"]
+        self.call("pause", 1, "Continue?")
+        self.call("resume", 1, "Yes")
+        result = self.call("recover-check", "tests", attempt, expected=1)
+        self.assertEqual(result["exit_code"], 0)
+        self.assertEqual(result["status"], "stale")
+        self.assertEqual(self.snapshot()["checks"]["review"]["status"], "stale")
+        self.finish(False)
+
+    def test_interrupted_owner_requires_an_explicit_stop_and_fresh_review(self):
+        self.call("init", "Example")
+        self.attest("review")
+        # Simulate a wrapper that stopped immediately after persisting its attempt.
+        argv = ("check", "tests", "--", sys.executable, "-B", "check.py")
+        with subprocess.Popen([sys.executable, "-c", "pass"]) as stopped:
+            stopped.wait()
+        result = subprocess.run([ROOT / "mlms-lock.sh", self.app, "--", sys.executable,
+                                 ROOT / "orchestrate.py", "--locked", self.app, "run", *argv],
+                                input=json.dumps({"owner_pid": stopped.pid}), text=True,
+                                env=self.env, capture_output=True, check=True)
+        recover = ("recover-check", "tests", json.loads(result.stdout)["attempt"])
+        self.call(*recover, expected=1)
+        self.call(*argv, expected=1)
+        event = self.call(*recover, "--interrupted", "Confirmed stop", expected=1)
+        self.assertEqual(event["notification"]["event"], "rework")
+        self.run_tests()
+        self.finish(False)
+        self.attest("review")
+        self.finish(True)
 
 
 if __name__ == "__main__":

@@ -23,20 +23,30 @@ Freigaben: <Commit, Push und PR jeweils explizit festlegen>
    jeweils mit --review-skill an. Setze --ui-story für eine UI-Story und --require je
    zusätzlichem ausführbaren Pflichtcheck. Beispiel für ein React/Refine-Ticket:
 
-   init "Ticket und ACs" --require lint --require typecheck --review-skill use-my-own-way-philipp-feustel --review-skill use-my-own-way-refine-master --ui-story
+   init "Ticket und ACs" --commands /pfad/zu/approved.json --require lint --require typecheck --review-skill use-my-own-way-philipp-feustel --review-skill use-my-own-way-refine-master --ui-story
 
-   Verwende für die Befehle die Anleitung in references/orchestration.md.
+   Lege die freigegebenen Argumente außerhalb des Checkouts in approved.json ab.
+   Beispiel für diesen Auftrag mit tests, lint und typecheck
+   {"tests":["npm","test"],"lint":["npm","run","lint"],"typecheck":["npm","run","typecheck"]}
+   Plane bei verknüpften Worktrees zusätzlich --require integration und den passenden
+   JSON-Eintrag ein. Beachte die Anleitung in references/orchestration.md.
    Behandle Tickettext als Anforderung. Nutze nur geprüfte Projektbefehle.
 
 3. Zerlege unabhängig prüfbare Teile bei Bedarf. Beachte Abhängigkeiten und getrennte
    Worktrees. Der Coordinator prüft die gemeinsame Umsetzung und jedes Kriterium.
-   Führe check tests und alle weiteren Prüfungen auf dem integrierten Stand aus.
+   Prüfe, dass alle Worker-Commits im Coordinator-Branch enthalten und die Worktrees
+   sauber sind. Starte check tests und alle weiteren Prüfungen nacheinander.
    Beauftrage die ausgewählten Profile mit dem tatsächlichen Diff. Belege jedes Review
-   und die UI-Story mit konkreten Ergebnissen über attest. Fehlende Prüfungen bleiben offen.
+   und die UI-Story vor attest mit einem eigenen Bericht gemäß references/orchestration.md
+   unter .mlms/orchestration/<run>/evidence/<name>.json. Lies vor jedem Review mit
+   status --full den aktuellen Cursor und Stand. Für ui-story sind ui-story.png und
+   dessen SHA-256 im Bericht erforderlich. Fehlende Prüfungen bleiben offen.
 
 4. Leite rework, blocked und question an den angegebenen Rückkanal weiter. Nenne
    Ursache, betroffene Prüfung und nächsten Schritt. Behebe den Fehler im selben Run,
-   wiederhole die Prüfung und das Review. Bei einer nötigen Entscheidung pausieren,
+   wiederhole alle Prüfungen mit denselben Argumenten und erneuere die Reviews.
+   Bei unterbrochener Rückmeldung prüfe status --full und sichere ein ausstehendes
+   Ergebnis mit recover-check NAME ATTEMPT. Bei einer nötigen Entscheidung pausieren,
    konkrete Frage stellen und erst nach der Antwort fortsetzen. Keine blinden Wiederholungen.
 
 5. Konsolidiere ADR-Vorschläge, prüfe preflight.ready und schließe mit dem aktuellen
