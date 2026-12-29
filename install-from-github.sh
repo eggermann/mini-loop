@@ -14,6 +14,7 @@ fetch() {
   curl -fsSL "$REPO_URL/$1" -o "$TMP_DIR/$2"
 }
 fetch "skills/mini-loop-memory-scrum/SKILL.md" "SKILL.md"
+fetch "DOT.dot" "references/DOT.dot"
 fetch "skills/mini-loop-memory-scrum/references/orchestration.md" "references/orchestration.md"
 for file in resolve-project.sh mlms-lock.sh init-project-memory.sh migrate-project-memory.sh select-context.sh loop-budget.sh reconcile-subgoal.sh mlms-commit.sh orchestrate.py; do
   fetch "$file" "bin/$file"

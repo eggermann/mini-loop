@@ -38,6 +38,7 @@ class OrchestrationTest(unittest.TestCase):
     def setUp(self):
         role = patch.dict(os.environ, MLMS_ROLE="coordinator")
         role.start()
+        os.environ.pop("MLMS_NOTIFY", None)
         self.addCleanup(role.stop)
         workspace = tempfile.TemporaryDirectory()
         self.addCleanup(workspace.cleanup)
@@ -67,6 +68,18 @@ class OrchestrationTest(unittest.TestCase):
 
     def report(self, worker, ticket, outcome="candidate", payload=CHECKPOINT, expected=0):
         return self.call("report", worker, ticket, outcome, payload=payload, expected=expected)
+
+    def verify(self):
+        self.call("check", "tests", "--", sys.executable, "-B", "-c",
+                  "from pathlib import Path; assert Path('.mlms/projectBrief.md').is_file()")
+        current = self.call("status", "--full")
+        evidence = self.memory / "orchestration/run/evidence"
+        evidence.mkdir(exist_ok=True)
+        (evidence / "review.json").write_text(json.dumps({
+            "run": "run", "name": "review", "outcome": "passed", "source": current["source"],
+            "cursor": current["cursor"], "observations": [{"criterion": "brief", "observed": "present"}]}))
+        self.call("attest", "review", "passed", "Reviewed integration fixture",
+                  "--source", current["source"], "--cursor", current["cursor"])
 
     def close_run(self, *args, cursor=None, expected=0):
         if cursor is None:
@@ -165,6 +178,7 @@ class OrchestrationTest(unittest.TestCase):
         legacy = record.read_bytes().replace(b"mlms-reconcile:run:api:", b"mlms-reconcile:api:")
         self.assertIn(b"mlms-reconcile:api:", legacy)
         record.write_bytes(legacy)
+        self.verify()
         reviewed = self.call("status", "--full")
         self.stop_after_write("/run/run.json", "complete", "Delivered", "--success",
                               "--evidence", "Verified", "--cursor", reviewed["cursor"],
@@ -185,6 +199,7 @@ class OrchestrationTest(unittest.TestCase):
         other = [*self.cli, self.app, "other"]
         subprocess.run([*other, "init", "Other goal"], capture_output=True, check=True)
         folder = json.loads(subprocess.check_output([*other, "subgoal", "api", self.app, "Other API"]))
+        self.verify()
         self.close_run("Done", "--evidence", "Parent tests", "--success", "--review",
                        self.call("status", "--full")["review"])
         self.assertFalse(first.exists())
@@ -194,6 +209,7 @@ class OrchestrationTest(unittest.TestCase):
         folder = self.subgoal("api")
         self.finish(folder, "Use files")
         self.consolidate("api/001-store.md", "Use files")
+        self.verify()
         reviewed = self.call("status", "--full")
 
         # An existing lock and worker role must not prevent a read-only preview.
@@ -228,6 +244,10 @@ class OrchestrationTest(unittest.TestCase):
         self.assertEqual(target.read_text(), "Another decision")
 
     def test_preflight_detects_missing_runtime_exclusions(self):
+        # Simulate a branch without the project's ignore rules. The common
+        # exclude file must still protect this clone until a rule is lost.
+        (self.app / ".gitignore").unlink()
+        self.verify()
         exclude = self.app / ".git/info/exclude"
         original = exclude.read_text()
         before = self.call("status", "--full")
@@ -270,6 +290,7 @@ class OrchestrationTest(unittest.TestCase):
         target = self.memory / "decisions/001-store.md"
         target.parent.mkdir()
         target.write_text("Conflict")
+        self.verify()
         self.call("reserve", "tester", "Work")
         self.call("pause", 1, "Approval?")
         before = self.call("status", "--full")
@@ -287,6 +308,7 @@ class OrchestrationTest(unittest.TestCase):
     def test_preflight_without_subgoals_skips_publication_checks(self):
         # Like complete, skip unrelated destination files when no publication is planned.
         (self.memory / "decisions").write_text("Unrelated")
+        self.verify()
         preview = self.call("preflight")
         self.assertTrue(preview["ready"])
         self.assertEqual(preview["counts"], {"subgoals": 0, "completed_subgoals": 0,
@@ -296,6 +318,7 @@ class OrchestrationTest(unittest.TestCase):
     def test_preflight_without_adrs_and_after_closure(self):
         record = self.subgoal("api") / "subgoal.md"
         record.write_text(record.read_text().replace("## Status\nactive", "## Status\ncompleted"))
+        self.verify()
         preview = self.call("preflight")
         self.assertTrue(preview["ready"])
         self.assertEqual(preview["counts"]["proposals"], 0)
@@ -309,6 +332,7 @@ class OrchestrationTest(unittest.TestCase):
     def test_adr_conflicts_and_stale_review_keep_all_drafts(self):
         parent = self.subgoal("api")
         child = self.subgoal("tests", self.app, "--parent", "api")
+        self.verify()
         close = ("Verified", "--evidence", "Integration passed", "--success", "--review")
         self.close_run(*close, self.call("status", "--full")["review"], expected=1)
         first = self.finish(parent, "Use files")
@@ -333,10 +357,13 @@ class OrchestrationTest(unittest.TestCase):
         self.assertEqual(self.call("status")["phase"], "running")
         target.write_text("Use files")
         ignored = self.app / ".gitignore"
+        original = ignored.read_bytes()
         ignored.write_text("/.mlms/decisions/\n")
+        self.verify()
         self.close_run(*close, digest, expected=1)
         self.assertTrue(first.exists())
-        ignored.write_text("")
+        ignored.write_bytes(original)
+        self.verify()
         self.close_run(*close, digest)
         self.assertEqual(target.read_text(), "Use files")
         self.assertFalse((self.app / ".mlms.sup").exists())
@@ -357,6 +384,7 @@ class OrchestrationTest(unittest.TestCase):
         (second / "decisions/002-other.md").write_text("Separate decision")
         self.consolidate("api/001-store.md, tests/001-store.md", "Use validated files")
         self.consolidate("tests/002-other.md", "Independent", "002-other.md")
+        self.verify()
         self.close_run("Done", "--evidence", "Verified", "--success", "--review",
                        self.call("status", "--full")["review"])
         decisions = self.memory / "decisions"
@@ -370,17 +398,23 @@ class OrchestrationTest(unittest.TestCase):
         self.consolidate("api/001-store.md", "Reviewed")
         keep = folder / "personal.txt"
         keep.write_text("Keep")
+        self.verify()
         reviewed = self.call("status", "--full")
         self.stop_after_write("/run/run.json", "complete", "Delivered", "--success",
                               "--evidence", "Verified", "--cursor", reviewed["cursor"],
                               "--review", reviewed["review"])
         self.assertTrue(self.call("status")["publication_pending"])
+        pending = self.call("status")
+        self.assertNotIn("notifications", pending)
         draft.write_text("Changed")
         self.call("clean", expected=1)
         self.assertEqual(draft.read_text(), "Changed")
         draft.write_text("Reviewed")
         self.call("clean")
         self.call("clean")
+        updates = self.call("status", "--since", pending["cursor"])
+        self.assertEqual([item["event"] for item in updates["notifications"]], ["success"])
+        self.assertEqual(updates["cursor"], self.call("status", "--full")["revision"])
         self.assertFalse(self.call("status")["publication_pending"])
         self.assertFalse(draft.exists())
         self.assertEqual(keep.read_text(), "Keep")
@@ -393,6 +427,7 @@ class OrchestrationTest(unittest.TestCase):
         outside = self.app.parent / "outside"
         outside.mkdir()
         (self.memory / "decisions").symlink_to(outside, target_is_directory=True)
+        self.verify()
         self.close_run("Done", "--evidence", "Verified", "--success", "--review",
                        self.call("status", "--full")["review"], expected=1)
         self.close_run("Stopped", "--evidence", "Missing integration", "--remaining", "Integrate")

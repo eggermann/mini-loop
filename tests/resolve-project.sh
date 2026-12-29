@@ -1,5 +1,6 @@
 #!/usr/bin/env sh
 set -eu
+unset MLMS_NOTIFY
 export MLMS_ROLE=coordinator
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -327,6 +328,49 @@ if "$SCRIPT_DIR/reconcile-subgoal.sh" "$RECON_APP" 001-normal main --run release
   fail "external memory ignored an explicit run selector"
 fi
 
+# Durable exclusions travel with the app. Keep local rules for older branches.
+[ ! -e "$RECON_APP/.gitignore" ] || fail "external memory modified application ignores"
+FRESH="$TMP_ROOT/new app"
+git init -q "$FRESH"
+printf '# existing rules\r\n/.mlms.sup/\r\n*.log' > "$FRESH/.gitignore"
+"$SCRIPT_DIR/init-project-memory.sh" "$FRESH" >/dev/null
+git -C "$FRESH" diff --cached --quiet || fail "initializer staged project files"
+if git -C "$FRESH" rev-parse --verify HEAD >/dev/null 2>&1; then
+  fail "initializer committed project files"
+fi
+grep -Fqx '*.log' "$FRESH/.gitignore" || fail "existing final rule was damaged"
+[ "$(grep -Fc '/.mlms.sup/' "$FRESH/.gitignore")" = 1 ] || fail "duplicated existing CRLF rule"
+cp "$FRESH/.gitignore" "$TMP_ROOT/first-ignore"
+"$SCRIPT_DIR/init-project-memory.sh" "$FRESH" >/dev/null
+cmp "$FRESH/.gitignore" "$TMP_ROOT/first-ignore" || fail "second initialization changed ignore rules"
+mkdir "$FRESH/.mlms/decisions"
+printf 'Decision\n' > "$FRESH/.mlms/decisions/one.md"
+git -C "$FRESH" add .gitignore .mlms/projectBrief.md .mlms/decisions/one.md
+git -C "$FRESH" -c user.name=Test -c user.email=test@example.invalid commit -qm "project memory"
+CLONE="$TMP_ROOT/fresh clone"
+git clone -q "$FRESH" "$CLONE"
+[ -f "$CLONE/.mlms/decisions/one.md" ] || fail "clone lacks accepted ADR"
+"$SCRIPT_DIR/mlms-lock.sh" "$CLONE" --check-runtime
+for path in .mlms.sup .mlms/.update-lock .mlms/orchestration .mlms/executions; do
+  git -C "$CLONE" check-ignore -q -- "$path/probe" || fail "clone exposes $path"
+done
+"$SCRIPT_DIR/init-project-memory.sh" "$CLONE" >/dev/null
+git -C "$CLONE" diff --exit-code -- .gitignore || fail "clone initialization changed project rules"
+UNSAFE="$TMP_ROOT/unsafe"
+git init -q "$UNSAFE"
+ln -s "$TMP_ROOT/first-ignore" "$UNSAFE/.gitignore"
+if "$SCRIPT_DIR/init-project-memory.sh" "$UNSAFE" >/dev/null 2>&1; then
+  fail "initializer followed a symlinked .gitignore"
+fi
+cmp "$FRESH/.gitignore" "$TMP_ROOT/first-ignore" || fail "initializer modified symlink target"
+printf '!/.mlms.sup/\n' > "$CLONE/.gitignore"
+if "$SCRIPT_DIR/init-project-memory.sh" "$CLONE" >/dev/null 2>&1; then
+  fail "initializer silently overrode an explicit runtime exposure"
+fi
+printf '/.mlms/\n' > "$CLONE/.gitignore"
+"$SCRIPT_DIR/init-project-memory.sh" "$CLONE" >/dev/null 2>"$TMP_ROOT/ignored"
+grep -Fq '.mlms/decisions/' "$TMP_ROOT/ignored" || fail "hidden ADRs received no warning"
+
 # Embedded subgoal IDs are unique per run, including nested children.
 SCOPED_APP="$TMP_ROOT/run scope"
 mkdir "$SCOPED_APP"
@@ -400,7 +444,7 @@ sys.exit(binding != ("cli", "runner-a", "session-1"))
 # Generation and both installer paths package every runtime dependency and template.
 GENERATED="$TMP_ROOT/generated package"
 "$SCRIPT_DIR/create.sh" "$GENERATED" >/dev/null
-for file in resolve-project.sh mlms-lock.sh init-project-memory.sh migrate-project-memory.sh select-context.sh loop-budget.sh reconcile-subgoal.sh mlms-commit.sh install-skill.sh install-from-github.sh skills/mini-loop-memory-scrum/SKILL.md templates/AGENTS.md templates/projectBrief.md templates/memory-bank/activeContext.md templates/memory-bank/productContext.md templates/memory-bank/progress.md templates/memory-bank/decisionLog.md templates/memory-bank/systemPatterns.md templates/memory-bank/sprintReview.md; do
+for file in DOT.dot resolve-project.sh mlms-lock.sh init-project-memory.sh migrate-project-memory.sh select-context.sh loop-budget.sh reconcile-subgoal.sh mlms-commit.sh install-skill.sh install-from-github.sh skills/mini-loop-memory-scrum/SKILL.md templates/AGENTS.md templates/projectBrief.md templates/memory-bank/activeContext.md templates/memory-bank/productContext.md templates/memory-bank/progress.md templates/memory-bank/decisionLog.md templates/memory-bank/systemPatterns.md templates/memory-bank/sprintReview.md; do
   [ -f "$GENERATED/$file" ] || fail "generated package missing $file"
 done
 grep -q 'Scope: Project-wide' "$GENERATED/templates/memory-bank/decisionLog.md" || fail "generated decision template lacks global scope"
@@ -413,7 +457,7 @@ git -C "$GENERATED_APP" init -q
 
 LOCAL_CODEX_HOME="$TMP_ROOT/codex local"
 CODEX_HOME="$LOCAL_CODEX_HOME" "$SCRIPT_DIR/install-skill.sh" >/dev/null
-for file in SKILL.md bin/resolve-project.sh bin/mlms-lock.sh bin/init-project-memory.sh bin/migrate-project-memory.sh bin/select-context.sh bin/loop-budget.sh bin/reconcile-subgoal.sh bin/mlms-commit.sh bin/templates/AGENTS.md bin/templates/projectBrief.md bin/templates/memory-bank/activeContext.md bin/templates/memory-bank/productContext.md bin/templates/memory-bank/progress.md bin/templates/memory-bank/decisionLog.md bin/templates/memory-bank/systemPatterns.md bin/templates/memory-bank/sprintReview.md; do
+for file in SKILL.md references/DOT.dot bin/resolve-project.sh bin/mlms-lock.sh bin/init-project-memory.sh bin/migrate-project-memory.sh bin/select-context.sh bin/loop-budget.sh bin/reconcile-subgoal.sh bin/mlms-commit.sh bin/templates/AGENTS.md bin/templates/projectBrief.md bin/templates/memory-bank/activeContext.md bin/templates/memory-bank/productContext.md bin/templates/memory-bank/progress.md bin/templates/memory-bank/decisionLog.md bin/templates/memory-bank/systemPatterns.md bin/templates/memory-bank/sprintReview.md; do
   [ -f "$LOCAL_CODEX_HOME/skills/mini-loop-memory-scrum/$file" ] || fail "local install missing $file"
 done
 LOCAL_APP="$TMP_ROOT/workspace with spaces/local-installed-app"
@@ -436,7 +480,7 @@ mkdir "$LOCAL_APP/.mlms.sup"
 
 RAW_CODEX_HOME="$TMP_ROOT/codex raw"
 CODEX_HOME="$RAW_CODEX_HOME" "$SCRIPT_DIR/install-from-github.sh" "file://$SCRIPT_DIR" >/dev/null
-for file in SKILL.md bin/resolve-project.sh bin/mlms-lock.sh bin/init-project-memory.sh bin/migrate-project-memory.sh bin/select-context.sh bin/loop-budget.sh bin/reconcile-subgoal.sh bin/mlms-commit.sh bin/templates/AGENTS.md bin/templates/projectBrief.md bin/templates/memory-bank/activeContext.md bin/templates/memory-bank/productContext.md bin/templates/memory-bank/progress.md bin/templates/memory-bank/decisionLog.md bin/templates/memory-bank/systemPatterns.md bin/templates/memory-bank/sprintReview.md; do
+for file in SKILL.md references/DOT.dot bin/resolve-project.sh bin/mlms-lock.sh bin/init-project-memory.sh bin/migrate-project-memory.sh bin/select-context.sh bin/loop-budget.sh bin/reconcile-subgoal.sh bin/mlms-commit.sh bin/templates/AGENTS.md bin/templates/projectBrief.md bin/templates/memory-bank/activeContext.md bin/templates/memory-bank/productContext.md bin/templates/memory-bank/progress.md bin/templates/memory-bank/decisionLog.md bin/templates/memory-bank/systemPatterns.md bin/templates/memory-bank/sprintReview.md; do
   [ -f "$RAW_CODEX_HOME/skills/mini-loop-memory-scrum/$file" ] || fail "raw installer missing $file"
 done
 RAW_APP="$TMP_ROOT/workspace with spaces/raw-installed-app"

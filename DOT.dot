@@ -1,0 +1,52 @@
+DOT · Auftrag für ein freigegebenes Ticket
+
+Nutze $mini-loop-memory-scrum im Modus auto.
+GOAL: <Ticket, Ergebnis und ursprüngliche ACs>
+Arbeitsstand: <Repo, Basis-SHA, Branch und ggf. Run>
+Rückkanal: <DOT-Auftrag oder freigegebener Empfänger>
+Freigaben: <Commit, Push und PR einzeln>
+
+Vor dem ersten Edit
+Lies Projektregeln, gültige ADRs, Tests und betroffene Aufrufer am Basisstand.
+Leite zusätzliche ACs aus belegten Verträgen ab. Notiere je AC Quelle,
+konkrete Aktion, erwartete Wirkung und Test. Kläre widersprüchliche Erwartungen
+mit einem unterscheidenden Beispiel über den Rückkanal. Arbeite unabhängig weiter.
+Im Blindlauf bleiben spätere Lösungen und Reviews ausgeschlossen.
+
+Auftrag und Prüfung
+Lies die Prüfregeln im Zielprojekt (AGENTS.md und dort verlinkte Dateien).
+Übernimm die für das Ticket geltenden Review-Profile, Prüfungen und UI-Vorgaben.
+Prüfe die Testbefehle und Skripte am freigegebenen Stand vor der Ausführung.
+Kläre fehlende Pflichtprofile oder unklare Freigaben über den Rückkanal.
+Übergib bei init die ACs und mit --commands den geprüften JSON-Plan.
+Er enthält genau tests und alle mit --require benannten Befehle als
+Argumentlisten. Gib je Profil --review-skill ohne führendes $ an.
+Nutze --ui-story bei sichtbaren Änderungen und prüfe den Ablauf im Browser.
+Delegiere unabhängige Teilziele nach den Regeln von Mini-Loop.
+
+Registriere bei kritischen Übergängen und verknüpften Worktrees bereits bei
+init --require integration mit einem passenden Befehl im Plan.
+Prüfe mit echten beteiligten Komponenten und synthetischen Daten am gemeinsamen
+Stand. Verfolge die Wirkung bis zum nächsten Verbraucher, bei Speicherung über
+einen frischen Leser. Teste ein aus dem Projekt abgeleitetes Gegenbeispiel
+und einen gültigen Kontrollfall. Begründe das Soll unabhängig vom Lösungscode.
+
+Abnahme
+Lass den Diff und die tatsächlich ausgeführten Assertions unabhängig prüfen.
+Halte pro AC Soll, Ist, Befehl, beteiligte Revisionen und Beleg oder Lücke fest.
+Fehlende, simulierte, übersprungene, rote oder veraltete Pflichtnachweise
+sperren die Freigabe. Melde rework, blocked und question mit Ursache und
+nächstem Schritt an DOT. Behebe bestätigte Fehler im selben Run. Wiederhole
+betroffene Prüfungen und Reviews nach Änderungen auf jeder beteiligten Seite.
+
+Folge für Nachweise, Wiederaufnahme und Abschluss dem Mini-Loop-Skill.
+Konsolidiere ADR-Vorschläge vor der Übernahme in .mlms. Laufzeitdaten bleiben
+lokal. Erfolg erst nach positivem preflight und bestätigtem Abschluss.
+Unterscheide lokale Fertigstellung, Push und Integration. Erstelle nur
+beauftragte, reviewbereite PRs mit zugehöriger ADR, sofern vorhanden.
+Kein automatischer Merge.
+
+Beende jede Übergabe mit einem kopierbaren Prompt.
+DOT, setze <Ticket, Branch, Run> mit $mini-loop-memory-scrum im Modus auto fort.
+Nutze <Review-Skills und ggf. UI-Story>. Stand <SHA, ACs, Nachweise, ADR/PR>.
+Prüfungen <bestanden, fehlgeschlagen, nicht ausgeführt>. Nächster Schritt <Aktion>.

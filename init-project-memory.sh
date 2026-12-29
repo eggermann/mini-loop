@@ -32,17 +32,40 @@ EOF_RESOLVED
 }
 [ ! -L "$MLMS_ROOT" ] || { echo "init-project-memory: MLMS path must not be a symlink" >&2; exit 1; }
 if [ "$MLMS_ROOT" = "$APPLICATION_ROOT/.mlms" ]; then
-  # The common exclude file covers linked worktrees without changing user .gitignore files.
+  # Keep the common exclusions for linked worktrees on older branches.
+  # The project rules take effect in fresh clones before their first init.
   exclude="$GIT_COMMON_DIR/info/exclude"
+  ignore="$APPLICATION_ROOT/.gitignore"
+  [ ! -L "$GIT_COMMON_DIR/info" ] || { echo "unsafe Git info directory" >&2; exit 1; }
   mkdir -p "$GIT_COMMON_DIR/info"
-  [ ! -L "$exclude" ] || { echo "unsafe Git exclude path" >&2; exit 1; }
-  for pattern in /.mlms.sup/ /.mlms/.update-lock/ /.mlms/orchestration/ /.mlms/executions/; do
-    grep -Fqx "$pattern" "$exclude" 2>/dev/null || printf '\n%s\n' "$pattern" >> "$exclude"
-    git -C "$APPLICATION_ROOT" check-ignore -q -- "${pattern#/}probe" || {
-      echo "init-project-memory: Git ignore rules expose runtime files in $pattern" >&2
+  for file in "$ignore" "$exclude"; do
+    [ -e "$file" ] || [ -L "$file" ] || continue
+    if [ -L "$file" ] || [ ! -f "$file" ] || [ ! -r "$file" ]; then
+      echo "unsafe Git ignore path: $file" >&2
       exit 1
-    }
+    fi
   done
+  cr=$(printf '\r')
+  for file in "$exclude" "$ignore"; do
+    for pattern in /.mlms.sup/ /.mlms/.update-lock/ /.mlms/orchestration/ /.mlms/executions/; do
+      if [ ! -f "$file" ] || ! grep -Fqx -e "$pattern" -e "$pattern$cr" "$file"; then
+        if [ -s "$file" ] && [ -n "$(tail -c 1 "$file")" ]; then
+          printf '\n' >> "$file"
+        fi
+        printf '%s\n' "$pattern" >> "$file"
+      fi
+      git -C "$APPLICATION_ROOT" check-ignore -q -- "${pattern#/}probe" || {
+        echo "init-project-memory: Git ignore rules expose runtime files in $pattern" >&2
+        exit 1
+      }
+    done
+  done
+  if ignored=$(git -C "$APPLICATION_ROOT" check-ignore -- .gitignore .mlms/projectBrief.md \
+      .mlms/AGENTS.md .mlms/memory-bank/activeContext.md .mlms/decisions/probe.md); then
+    printf 'Warning: review Git rules hiding project files before commit:\n%s\n' "$ignored" >&2
+  else
+    [ "$?" -eq 1 ] || exit 1
+  fi
 else
   LEGACY_ROOT="$APPLICATION_ROOT/.mlms"
   if [ -d "$LEGACY_ROOT" ] && [ -n "$(find "$LEGACY_ROOT" -type f ! -path "$LEGACY_ROOT/.git/*" -print -quit)" ]; then

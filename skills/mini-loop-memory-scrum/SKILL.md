@@ -21,12 +21,20 @@ Mode:
 Available modes:
 
 - `auto`: Default. Work autonomously toward the GOAL. The coordinator handles direct work and manages subgoals when needed.
-- `orchestrate`: Compatibility alias for `auto`. It follows the same rules and activates orchestration only for subgoals.
+- `orchestrate`: Compatibility alias for `auto`. It follows the same rules as auto.
 - `guided`: Build plan, implement one smallest useful slice, run checks, review diff, update memory, then stop and ask for direction.
 - `review`: Review existing work, run available checks, inspect diff, update memory if useful, and do not run a broad implementation pass.
 - `init`: Resolve canonical application identity, then initialize the MLMS context only when no legacy embedded memory requires migration. Do not run implementation loop.
 
 If `Mode:` is omitted, use `auto`.
+
+### Required verification in auto
+
+For every implementation goal, including one handled directly, use the [verification workflow](references/orchestration.md#verify-the-integrated-goal). Start or resume one run on the coordinator branch. Preserve the caller's acceptance criteria, required commands, selected review skills and authorized reply channel. Set `--review-skill` for each supplied profile, `--require` for each additional command and `--ui-story` for user-visible changes. Pin approved argument arrays with `--commands`. Plan `--require integration` before assigning linked worktrees. Avoid applying unrelated profiles.
+
+Verify linked worker commits are integrated and their worktrees clean. Execute required commands sequentially through `check`. Settle pending attempts with [recover-check](references/orchestration.md#command-identity-and-recovery) before retrying the same arguments. Inspect the actual diff, use the requested skills, and save a [structured report](references/orchestration.md#review-evidence) before each passing `attest` against the snapshot reviewed. Include the browser PNG and its hash for `ui-story`. Exercise relevant UI stories in the browser and report uncovered cases. A missing check, unavailable skill or skipped required journey blocks success. Treat preferences separately from defects. Verify the integrated code independently of worker claims.
+
+On failure, [relay the rework notification](references/orchestration.md#return-messages-to-the-caller), diagnose, correct and repeat verification in the same run. Use the progress rules below. Relay blockers and decisions to the caller. Only finish successfully with `preflight.ready`, a fresh `status --full`, `complete --success` and no pending publication. Always close the handoff with a copyable prompt for the caller listing skills used, results, remaining gaps and next action.
 
 ### When to coordinate subgoals
 
@@ -85,7 +93,7 @@ Before reading project memory or implementation work:
 1. Run installed `bin/resolve-project.sh` against current checkout.
 2. Record `application_root`, current `branch` (or `DETACHED`), `worktree_root`, `git_common_dir`, and `mlms_root`.
 3. The default root is `<application_root>/.mlms` in the primary worktree. Stop on ambiguous identity, nested Git metadata or unresolved legacy memory. Only the coordinator writes shared files. Workers use read-only access and send reports and ADR proposals through their execution channel.
-4. The coordinator runs `MLMS_ROLE=coordinator bin/init-project-memory.sh <application_root>` once per clone, even when memory is already tracked. This installs local Git exclusions. Set this role only on coordinator commands. Keep the primary checkout on its original branch throughout the run.
+4. The coordinator runs `MLMS_ROLE=coordinator bin/init-project-memory.sh <application_root>` once per clone, even when memory is already tracked. This adds durable exclusions to the project .gitignore and keeps local fallback rules. Review the .gitignore change for the application commit. Set this role only on coordinator commands. Keep the primary checkout on its original branch throughout the run.
 5. Run `bin/select-context.sh <worktree_root>` to get `context_root`, `subgoal_id`, and stable `execution_id`. Never select by folder basename alone.
 6. Load shared project vision and accepted decisions, then parent GOAL, assigned subgoal, and relevant handoffs and dependencies.
 7. In `auto` and its alias, use the progress and stop rules below. Existing `Used` and `Maximum` entries are legacy bookkeeping. The autonomous workflow does not call `bin/loop-budget.sh` by default.
@@ -177,13 +185,13 @@ For each iteration:
 2. Select smallest next backlog item.
 3. Define acceptance criteria.
 4. Implement only that slice.
-5. Run available checks:
+5. Run the required checks on the current code:
    - tests
    - lint
    - typecheck
    - build
-   - manual verification when no automated checks exist
-6. Review diff against GOAL and acceptance criteria.
+   - executable acceptance probes and manual review where coverage is missing
+6. Review the diff against GOAL and acceptance criteria with the assigned profiles. Verify applicable UI stories.
 7. Workers return their checkpoint. The coordinator reloads and updates scoped memory under the MLMS lock.
 8. Commit application and durable memory paths separately, only when each policy permits and checks/review are green. Never push or merge automatically.
 9. Continue to next slice or stop.
@@ -258,7 +266,7 @@ Store the file under `<context-root>/projectBrief.md`.
 
 `<context-root>/memory-bank/activeContext.md`
 
-Record the stable execution ID and, while coordinating subgoals, the orchestration run ID.
+Keep local paths, execution identifiers, runtime handles and raw logs in local state. Use a short goal summary in versioned memory.
 
 ```md
 # Active Context
@@ -267,9 +275,6 @@ Record the stable execution ID and, while coordinating subgoals, the orchestrati
 ## Current Loop
 Loop: 1
 Phase: Planning
-## Execution
-MLMS Root: <resolved-mlms-root>
-Execution ID: <stable-execution-id>
 ## Current Focus
 <what Codex is working on now>
 ## Assumptions
@@ -382,7 +387,7 @@ Before committing, perform:
 - Is implementation minimal?
 - Is there avoidable complexity?
 ### Memory
-- Was `<mlms-root>/executions/<execution-id>/activeContext.md` updated under lock?
+- Was `<mlms-root>/memory-bank/activeContext.md` updated under lock without local execution details?
 - Was `<context-root>/memory-bank/progress.md` updated?
 - Was `<context-root>/memory-bank/decisionLog.md` updated if needed?
 - Was `<context-root>/memory-bank/sprintReview.md` updated?

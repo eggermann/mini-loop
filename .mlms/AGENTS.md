@@ -2,7 +2,7 @@
 
 ## Codex Workflow
 
-The primary checkout holds versioned `.mlms/` and temporary `.mlms.sup/<run>/<subgoal>/`. Only the coordinator sets `MLMS_ROLE=coordinator` for shared updates. Workers use read-only access and send checkpoints and proposals to the coordinator.
+The primary checkout holds versioned `.mlms/` and temporary `.mlms.sup/<run>/<subgoal>/`. Only the coordinator sets `MLMS_ROLE=coordinator` for shared updates. Workers use read-only access and send checkpoints and proposals to the coordinator. Keep local paths, execution IDs, runtime handles and raw logs out of versioned memory.
 
 Before implementation:
 
@@ -15,7 +15,7 @@ During work:
 1. Keep changes small; preserve the Markdown memory and subgoal model.
 2. Record Git assignment and evidence on the existing subgoal.
 3. The coordinator reloads and updates shared memory under the MLMS update lock.
-4. Run relevant checks and review the diff.
+4. Verify every acceptance criterion against the integrated code. Run required checks and assigned reviews, including the UI journey for UI changes. Report failures and repeat after corrections. Keep work open while required evidence is missing.
 5. Keep application and MLMS commits separate. Never push or merge automatically.
 
 ## Nested Mini-Loops and Subgoals
@@ -30,4 +30,4 @@ On child completion, preserve result, verification, and next action in parent pr
 
 After meaningful work, update active context, progress, decision log, sprint review, retrospective, and handoff as appropriate. Preserve conflicting decision proposals; do not silently promote them. Merge evidence alone does not complete a subgoal or parent.
 
-Application and MLMS commits use separate permissions. Commit only after green checks and review, with explicit relevant paths. Do not create empty commits. No automatic push or merge. Never delete embedded `.mlms/` during migration.
+Review the root `.gitignore` added or extended during initialization for the application commit. Application and MLMS commits use separate permissions. Commit only after green checks and review, with explicit relevant paths. Do not create empty commits. No automatic push or merge. Never delete embedded `.mlms/` during migration.
