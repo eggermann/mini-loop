@@ -14,7 +14,7 @@ Require clean assigned worktrees on their recorded branches and verify that each
 
 Require a local report per passing review with the run, check name, reviewed source, cursor, outcome and concrete observations. For a UI journey bind a browser screenshot to the report by its SHA-256 digest. Retain report and screenshot digests in local state. Recheck the artifacts at preview and closure.
 
-Keep provider-specific selection in the optional [DOT handoff](../../DOT.dot).
+Keep review profile names, mandatory checks and command definitions in the target repository so they change with the project. Skill implementations live in the user's skills repository. The optional [DOT handoff](../../DOT.dot) tells the caller to inspect those rules and supply the approved plan explicitly. Installing Mini-Loop must not select a project's reviewers or grant permission to run repository commands.
 
 Bind each result to HEAD, the index and the working files of the primary and assigned checkouts. Recheck this evidence during preview and locked completion, alongside the existing cursor and ADR digest. Run approved test arguments outside the lock and record the attempt before launching it. Invalidate earlier passes on failure or rework. Keep the run open for corrections.
 
